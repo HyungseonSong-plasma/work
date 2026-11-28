@@ -61,3 +61,38 @@ class ExecuteCommand(Command):
         mode = parser.add_mutually_exclusive_group(required=True)
         mode.add_argument("--single", action="store_true")
         mode.add_argument("--serial-stage", type=int, choices=(1, 2))
+
+
+# Push workers reuse the same domain action/report functions without pretending
+# the workflow_run event is a workflow_dispatch event.
+def validate_push():
+    import os
+    from work.app.wiring import route_registry
+    from work.github.push import validate_request
+    from work.libs.workflow import Context
+
+    ctx = Context()
+    request, apply = validate_request(ctx, route_registry)
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+        output.write("merge=" + str(apply and "pr_merge.py" in request.execution).lower() + "\n")
+        output.write("delete=" + str(apply and "branch_delete.py" in request.execution).lower() + "\n")
+
+
+def run_push_stage(stage):
+    from work.app.wiring import route_registry
+    from work.app.commands import merge, delete
+    from work.github.push import validate_request
+    from work.libs.github import parse_pr_parameters
+    from work.libs.workflow import Context
+
+    ctx = Context()
+    request, apply = validate_request(ctx, route_registry)
+    if not apply or stage not in request.execution:
+        raise ValueError("Stage was not explicitly requested.")
+    ctx.number, ctx.sha = parse_pr_parameters(request.parameters)
+    if stage == "pr_merge.py":
+        merge.report(ctx, merge.action(ctx, None))
+    elif stage == "branch_delete.py":
+        delete.branch_report(ctx, delete.branch_action(ctx, None))
+    else:
+        raise ValueError("Unknown push worker stage.")

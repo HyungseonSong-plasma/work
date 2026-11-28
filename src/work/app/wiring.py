@@ -5,11 +5,12 @@ import json
 import re
 from functools import partial
 
-from work.config import load_names
+from work.config import load_names, load_registry
 from work.libs.command import CommandRegistry
 from work.libs.workflow import (context_plan, pr_plan as workflow_pr_plan,
                            require_execution_membership)
 from work.libs.frame import validate_unique
+from work.libs.github import WorkflowRegistry
 
 COMMANDS = CommandRegistry()
 register = COMMANDS.register
@@ -47,6 +48,10 @@ def execution_ids():
     if any(not re.fullmatch(r"[A-Za-z0-9_]+\.py", name) for name in names):
         raise ValueError("Invalid execution identifier.")
     return names
+
+
+# Shared composition; keep the existing eager configuration validation.
+route_registry = WorkflowRegistry.from_entries(load_registry("workflows"), execution_ids())
 
 
 def resolve_execution(expression, parameters):

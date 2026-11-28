@@ -24,7 +24,7 @@ SOURCE = frozenset(("work/__init__.py", "work/__main__.py",
         "__init__", "_github_transport", "_test_grammar", "command", "frame", "github", "testing", "workflow")),
     *("work/app/" + name + ".py" for name in ("__init__", "cli", "wiring")),
     *("work/app/commands/" + name + ".py" for name in ("__init__", "delete", "execute", "merge", "test", "trigger")),
-    *("work/github/" + name + ".py" for name in ("__init__", "_actions_retention", "actions", "delete", "merge", "trigger")),
+    *("work/github/" + name + ".py" for name in ("__init__", "_actions_retention", "actions", "delete", "merge", "push", "trigger")),
     "work/config/__init__.py"))
 RESOURCES = frozenset("work/config/" + name + ".toml" for name in
     ("actions_policy", "commands", "deletions", "executions", "tests", "workflows"))
