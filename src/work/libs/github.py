@@ -4,6 +4,7 @@
 from dataclasses import dataclass
 import json
 import re
+from urllib.parse import urlencode
 
 from work.libs.frame import FrameContract, Registry, validate_unique
 from work.libs._github_transport import CLIENT, GitHubClient, git_session
@@ -143,3 +144,92 @@ def guarded_json_mutation(prepare, confirm):
     """Bind domain checks around the fixed JSON mutation executor."""
     return _GUARDED_JSON_MUTATION.bind(prepare=prepare, mutate=JsonMutation.execute,
                                       confirm=confirm)
+
+
+# Exact Push run identity (read-only; callers own polling and request persistence).
+
+@dataclass(frozen=True)
+class PushRunKey:
+    repository: str
+    repository_id: int
+    workflow: str
+    branch: str
+    head_sha: str
+
+    def __post_init__(self):
+        if not isinstance(self.repository, str) or not re.fullmatch(
+                r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", self.repository):
+            raise ValueError("Expected owner/repository.")
+        if type(self.repository_id) is not int or self.repository_id <= 0:
+            raise ValueError("Invalid repository ID.")
+        WorkflowRegistry._validate_workflow(self.workflow)
+        if (not isinstance(self.branch, str) or not self.branch
+                or self.branch.startswith("refs/") or self.branch.startswith("/")
+                or any(not part or part in (".", "..") for part in self.branch.split("/"))
+                or not re.fullmatch(r"[A-Za-z0-9_./-]+", self.branch)):
+            raise ValueError("Expected a branch name.")
+        validate_sha(self.head_sha)
+
+    def verify(self, run):
+        """Verify the GitHub response, not merely the query filters."""
+        if not isinstance(run, dict):
+            raise ValueError("Invalid workflow run.")
+        for field in ("repository", "head_repository"):
+            repo = run.get(field)
+            if (not isinstance(repo, dict) or type(repo.get("id")) is not int
+                    or repo["id"] != self.repository_id
+                    or repo.get("full_name") != self.repository):
+                raise ValueError("Run repository mismatch.")
+        if (run.get("path") != f".github/workflows/{self.workflow}"
+                or run.get("head_branch") != self.branch
+                or run.get("head_sha") != self.head_sha
+                or run.get("event") != "push"
+                or type(run.get("run_attempt")) is not int
+                or run["run_attempt"] != 1
+                or type(run.get("id")) is not int or run["id"] <= 0
+                or type(run.get("workflow_id")) is not int or run["workflow_id"] <= 0):
+            raise ValueError("Run identity mismatch.")
+        return run["id"]
+
+
+def find_push_run(api, key):
+    """Return one independently re-fetched run, None for absent; never guess/retry.
+
+    GitHub filtered run searches are capped at 1000 results. Reject incomplete,
+    inconsistent or ambiguous responses instead of treating them as absence.
+    """
+    if not isinstance(key, PushRunKey):
+        raise TypeError("Expected PushRunKey.")
+    root = f"repos/{key.repository}/actions"
+    endpoint = f"{root}/workflows/{key.workflow}/runs"
+    found = []
+    total = None
+    for page in range(1, 11):
+        query = urlencode({"branch": key.branch, "head_sha": key.head_sha,
+                           "event": "push", "per_page": 100, "page": page})
+        result = api("GET", f"{endpoint}?{query}")
+        if (not isinstance(result, dict) or type(result.get("total_count")) is not int
+                or not 0 <= result["total_count"] <= 1000
+                or not isinstance(result.get("workflow_runs"), list)):
+            raise ValueError("Invalid or incomplete run listing.")
+        count = result["total_count"]
+        if total is None:
+            total = count
+        rows = result["workflow_runs"]
+        if total != count or len(rows) != min(100, max(0, total - len(found))):
+            raise ValueError("Inconsistent run listing.")
+        for run in rows:
+            found.append((key.verify(run), run["workflow_id"]))
+        if len(found) == total:
+            break
+    if len(found) != total:
+        raise ValueError("Incomplete run listing.")
+    if not found:
+        return None
+    if len(found) != 1:
+        raise ValueError("Ambiguous push run identity.")
+    run_id, workflow_id = found[0]
+    run = api("GET", f"{root}/runs/{run_id}")
+    if key.verify(run) != run_id or run["workflow_id"] != workflow_id:
+        raise ValueError("Run changed during lookup.")
+    return run
