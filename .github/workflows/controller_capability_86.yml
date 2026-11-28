@@ -1,0 +1,14 @@
+name: Controller capability 86 T5
+on:
+  push:
+    branches: [test/controller-capability-86]
+    paths: [.github/workflows/controller_capability_86.yml]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    if: github.repository_id == '1473784826' && github.actor_id == '189476866' && github.ref == 'refs/heads/test/controller-capability-86' && github.run_attempt == '1'
+    steps:
+      - run: echo T5_CAPABILITY_PROBE_86_PASS
