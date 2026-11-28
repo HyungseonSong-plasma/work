@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "request_id": "apply-manual-87-actions-single-001",
+  "base_sha": "9e4331c0bbd701f9e24a11ff621e8610f7479d1b",
+  "execution": [
+    "delete actions"
+  ],
+  "parameters": {
+    "run_id": 46172026080,
+    "expected_head_sha": "ac5d668c265ca0ff0355b5b994942537cfb70920",
+    "expected_run_attempt": 1
+  }
+}
