@@ -1,0 +1,111 @@
+name: C2 live state contract
+on:
+  push:
+    branches: [test/controller-state-c2-96-live]
+    paths: [.github/workflows/controller_state_c2_live.yml]
+permissions: {}
+jobs:
+  live:
+    if: github.repository_id == '1473784826' && github.actor_id == '189476866' && github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: e1ac5f8e072b19b78eea5deae93c7d190a19b784
+          persist-credentials: false
+      - name: Live isolated state ref contract
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHONPATH: ${{ github.workspace }}/src
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "e1ac5f8e072b19b78eea5deae93c7d190a19b784"
+          python3 -B - <<'PY'
+          from dataclasses import replace
+          from urllib.error import HTTPError
+          from work.github.controller import ControllerStore
+          from work.libs.controller import ControllerState, ControllerFrame, Task, Verification
+          from work.libs.frame import Registry
+          from work.libs.github import CLIENT
+          repo = "HyungseonSong-plasma/work"
+          plan = "c2-pr96-live-01"
+          root = "repos/" + repo + "/git/"
+          ref = "refs/heads/controller-state/" + plan
+          patch = root + "refs/heads/controller-state/" + plan
+          read_ref = root + "ref/heads/controller-state/" + plan
+          counts = {"POST": 0, "PATCH": 0}
+          def api(method, endpoint, payload=None):
+              assert endpoint.startswith(root), endpoint
+              if method == "GET":
+                  assert endpoint == read_ref or endpoint.startswith(tuple(root + k for k in ("commits/", "trees/", "blobs/")))
+              elif method == "POST":
+                  assert endpoint in tuple(root + k for k in ("trees", "commits", "refs"))
+                  if endpoint == root + "refs":
+                      assert payload["ref"] == ref
+                  if endpoint == root + "trees":
+                      assert len(payload["tree"]) == 1 and payload["tree"][0]["path"] == "state.json"
+                  counts[method] += 1
+              elif method == "PATCH":
+                  assert endpoint == patch and payload["force"] is False
+                  counts[method] += 1
+              else:
+                  raise AssertionError(method)
+              return CLIENT.request(method, endpoint, payload)
+          initial = ControllerState(plan, ("probe", "resume"))
+          one = ControllerStore(repo, plan, api=api)
+          assert one.initialize(initial) is True
+          start = api("GET", read_ref)["object"]["sha"]
+          assert api("GET", root+"commits/"+start)["parents"] == []
+          print("C2_LIVE_INIT", start)
+          try:
+              one.initialize(initial)
+          except ValueError:
+              pass
+          else:
+              raise AssertionError("duplicate initialize")
+          assert one.restore() == initial
+          two = ControllerStore(repo, plan, api=api)
+          assert two.restore() == initial
+          waiting = replace(initial, phase="waiting", detail="Execution intent")
+          attempts = []
+          def race(method, endpoint, payload=None):
+              if method == "PATCH":
+                  attempts.append(payload["sha"])
+                  assert two.checkpoint(initial, waiting) is True
+              return api(method, endpoint, payload)
+          loser = ControllerStore(repo, plan, api=race)
+          assert loser.restore() == initial
+          try:
+              loser.checkpoint(initial, waiting)
+          except HTTPError as error:
+              assert error.code in (409, 422), error.code
+              print("C2_LIVE_CONFLICT", error.code)
+          else:
+              raise AssertionError("competing update accepted")
+          winner = api("GET", read_ref)["object"]["sha"]
+          assert winner != attempts[0]
+          for sha in (winner, attempts[0]):
+              assert [p["sha"] for p in api("GET", root+"commits/"+sha)["parents"]] == [start]
+          assert one.restore() == waiting
+          print("C2_LIVE_WINNER", winner, "rejected", attempts[0])
+          executed = []
+          registry = Registry()
+          for name in initial.tasks:
+              registry.add(name, Task(name, lambda s: executed.append(s.current), lambda s: Verification("complete", "live-"+s.current)), duplicate="duplicate")
+          fresh = ControllerStore(repo, plan, api=api)
+          frame = ControllerFrame(plan, registry, fresh.restore, fresh.checkpoint)
+          assert frame.run().evidence == ("live-probe",)
+          assert executed == []
+          assert frame.run().done
+          assert executed == ["resume"]
+          after = api("GET", read_ref)["object"]["sha"]
+          assert frame.run().done
+          assert api("GET", read_ref)["object"]["sha"] == after
+          assert fresh.restore().evidence == ("live-probe", "live-resume")
+          print("C2_LIVE_DONE", after, counts)
+          print("C2_LIVE_VERIFIED")
+          PY
