@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "request_id": "87-serial-live-001",
+  "base_sha": "5cce6b643a57fb1fdd1a941b7773bb9f98925516",
+  "execution": [
+    "pr_merge.py",
+    "branch_delete.py"
+  ],
+  "parameters": {
+    "pr_number": 89,
+    "expected_head_sha": "814b3f06e0d028f96edc472d10142bb597c92930"
+  }
+}
