@@ -1,0 +1,45 @@
+name: Controller state C2 verification
+on:
+  push:
+    branches: [test/controller-state-c2-96-verification]
+    paths: [.github/workflows/controller_state_c2_verify.yml]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository_id == '1473784826' && github.actor_id == '189476866' && github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 78b2c1dc11dfa07b541fbe7ebb5af30bd5ac7397
+          path: baseline
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: e1ac5f8e072b19b78eea5deae93c7d190a19b784
+          path: candidate
+          persist-credentials: false
+      - name: Exact snapshot tests and differential verification
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 --version
+          python3 -B - "$GITHUB_WORKSPACE" <<'PY'
+          import sys, tempfile
+          from pathlib import Path
+          root = Path(sys.argv[1])
+          sys.path.insert(0, str(root / "baseline/tests/verification"))
+          import compare
+          with tempfile.TemporaryDirectory() as tmp:
+              old = compare.observe("baseline", root / "baseline", "78b2c1dc11dfa07b541fbe7ebb5af30bd5ac7397", Path(tmp))
+              new = compare.observe("candidate", root / "candidate", "e1ac5f8e072b19b78eea5deae93c7d190a19b784", Path(tmp))
+          compare.compare_ids(old[0], new[0])
+          added = set(new[0]) - set(old[0])
+          assert len(added) == 5 and all(x.startswith("tests.suites.controller.ControllerContract.test_store_") for x in added), added
+          print("C2 tests:", sorted(added))
+          compare.compare_records(old[1], new[1])
+          compare.compare_semantic(old[2], new[2])
+          print("CONTROLLER_STATE_C2_VERIFIED")
+          PY
