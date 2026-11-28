@@ -1,1 +1,1 @@
-{"detail":"Execution intent","evidence":[],"phase":"waiting","plan_id":"c2-pr96-live-01","schema":1,"tasks":["probe","resume"]}
+{"detail":"","evidence":["live-probe"],"phase":"ready","plan_id":"c2-pr96-live-01","schema":1,"tasks":["probe","resume"]}
