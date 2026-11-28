@@ -1,0 +1,13 @@
+{
+  "schema": 1,
+  "request_id": "apply-manual-87-serial-negative-001",
+  "base_sha": "cc97e66904398dd33076fda94ac5d3b557c27acb",
+  "execution": [
+    "pr_merge.py",
+    "branch_delete.py"
+  ],
+  "parameters": {
+    "pr_number": 92,
+    "expected_head_sha": "0000000000000000000000000000000000000000"
+  }
+}
