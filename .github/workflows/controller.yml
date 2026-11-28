@@ -1,0 +1,101 @@
+# FileRank: C
+name: Controller C5-B2 isolated state probe
+on:
+  push:
+    branches: [test/controller-c5-b2-init, test/controller-c5-b2-resume]
+    paths: [.github/workflows/controller.yml]
+permissions: {}
+jobs:
+  state:
+    if: ${{ github.repository_id == '1473784826' && github.actor_id == '189476866' && github.run_attempt == '1' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 58c70e0dc6def37bf0a18d11d482e45fed268da7
+          persist-credentials: false
+      - name: Verify scoped real CLI state lifecycle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHONPATH: ${{ github.workspace }}/src
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "58c70e0dc6def37bf0a18d11d482e45fed268da7"
+          test "$(git rev-parse HEAD^{tree})" = "642717c5cfb2be8f14526a4adc86f9875caee0c3"
+          python3 -B -P - <<'PY'
+          import hashlib, json, os, subprocess, sys, tempfile
+          from pathlib import Path
+          from dataclasses import replace
+          from urllib.error import HTTPError
+          from work.github.controller import ControllerStore
+          from work.libs.github import CLIENT
+          repo = "HyungseonSong-plasma/work"
+          digest = "ef22b760519d4e398f14b28dc8350d6c5b1b2425430fc4fc7512ae60e2cc52c0"
+          raw = "{\"default_branch\":\"main\",\"repository\":\"HyungseonSong-plasma/work\",\"repository_id\":1473784826,\"schema\":1,\"tasks\":[{\"name\":\"probe-b2\",\"request\":{\"base_sha\":\"58c70e0dc6def37bf0a18d11d482e45fed268da7\",\"execution\":[\"pr_merge.py\"],\"parameters\":{\"expected_head_sha\":\"c06e6f9071079bdf3bb062a8e012dead9d6fccb3\",\"pr_number\":99},\"request_id\":\"probe-c5-b2-state-01\",\"schema\":1},\"route\":\"single\"}]}\n".encode("utf-8")
+          assert hashlib.sha256(raw).hexdigest() == digest
+          root = "repos/" + repo + "/git/"
+          state_branch = "controller-state/" + digest
+          request_branch = "run/single/probe-c5-b2-state-01"
+          def absent():
+              try:
+                  CLIENT.request("GET",root+"ref/heads/"+request_branch)
+              except HTTPError as e:
+                  assert e.code == 404
+              else:
+                  raise AssertionError("Unexpected request publication")
+          def head():
+              row = CLIENT.request("GET",root+"ref/heads/"+state_branch)
+              assert row["ref"] == "refs/heads/"+state_branch
+              return row["object"]["sha"]
+          def cli(operation, expected=0):
+              p = subprocess.run([sys.executable,"-B","-P","-m","work","controller",operation,"--plan",str(path),"--sha256",digest],capture_output=True,text=True,timeout=90)
+              print("C5_B2_CLI",operation,"exit",p.returncode,flush=True)
+              if p.stdout:
+                  print(p.stdout.strip(),flush=True)
+              if p.stderr:
+                  print(p.stderr.strip(),flush=True)
+              assert p.returncode == expected
+              return json.loads(p.stdout) if expected == 0 else p.stderr.strip()
+          absent()
+          with tempfile.TemporaryDirectory() as tmp:
+              path = Path(tmp)/"plan.json"
+              path.write_bytes(raw)
+              if os.environ["GITHUB_REF_NAME"] == "test/controller-c5-b2-init":
+                  initial = cli("init")
+                  assert initial["phase"] == "ready" and initial["current"] == "probe-b2" and initial["evidence"] == [] and initial["done"] is False
+                  start = head()
+                  assert cli("status") == initial
+                  error = cli("step",1)
+                  assert error in ("GitHub API request failed: HTTP 403","GitHub API request failed: HTTP 401","controller: operation not confirmed: Fresh publication requires owner user credentials."), error
+                  assert head() == start and cli("status") == initial
+                  absent()
+                  print("C5_B2_OWNER_GATE_PASS",start,flush=True)
+                  # Deliberate test fixture only. This is NOT an execution request.
+                  store = ControllerStore(repo,digest)
+                  old = store.restore()
+                  assert old.phase == "ready" and old.current == "probe-b2"
+                  assert store.checkpoint(old,replace(old,phase="waiting",detail="Execution intent")) is True
+                  print("C5_B2_INIT_VERIFIED",start,head(),digest,flush=True)
+              elif os.environ["GITHUB_REF_NAME"] == "test/controller-c5-b2-resume":
+                  start = head()
+                  restored = cli("status")
+                  assert restored["phase"] == "waiting" and restored["detail"] == "Execution intent" and restored["evidence"] == []
+                  status = cli("step")
+                  assert status["phase"] == "waiting" and status["detail"] == "Request publication unknown; do not retry."
+                  assert status["current"] == "probe-b2" and status["evidence"] == []
+                  after = head()
+                  assert after != start
+                  assert [p["sha"] for p in CLIENT.request("GET",root+"commits/"+after)["parents"]] == [start]
+                  assert cli("status") == status and cli("step") == status
+                  assert head() == after
+                  print("C5_B2_RESUME_VERIFIED",start,after,digest,flush=True)
+              else:
+                  raise AssertionError("Unexpected probe branch")
+          absent()
+          print("C5_B2_NO_REQUEST_PUBLICATION",flush=True)
+          PY
