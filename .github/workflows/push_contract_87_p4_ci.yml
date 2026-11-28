@@ -5,6 +5,7 @@ on:
     paths: [.github/workflows/push_contract_87_p4_ci.yml]
 permissions:
   contents: read
+  actions: read
 jobs:
   regression:
     if: ${{ github.repository_id == '1473784826' && github.actor_id == '189476866' && github.ref == 'refs/heads/test/push-contract-87-p4-ci' && github.run_attempt == '1' }}
@@ -24,5 +25,25 @@ jobs:
           git fetch --no-tags --depth=1 origin 314b81ec2b4a72210646787135cd77801d7fb01e
           git worktree add --detach "$RUNNER_TEMP/work-baseline" 314b81ec2b4a72210646787135cd77801d7fb01e
           python3 tests/verification/compare.py --baseline "$RUNNER_TEMP/work-baseline" --baseline-sha 314b81ec2b4a72210646787135cd77801d7fb01e --candidate "$GITHUB_WORKSPACE" --candidate-sha 892c8b3006b6d44d42f1f599315c08a6d686e386
+      - name: Live exact run lookup and request parser
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHONPATH: src
+        run: |
+          python3 - <<'PY'
+          import json
+          from work.libs.github import CLIENT, PushRunKey, find_push_run, parse_pr_parameters
+          from work.libs.workflow import parse_push_request
+          from work.app.commands.trigger import route_registry
+          key = PushRunKey("HyungseonSong-plasma/work", 1473784826, "push_87_serial_probe.yml", "test/push-execution-87/serial-002", "4edb452a7bf2361c4ff4491e58654eba597a0a3c")
+          run = find_push_run(CLIENT.request, key)
+          assert run["id"] == 46168830222 and run["conclusion"] == "success"
+          absent = PushRunKey(key.repository, key.repository_id, key.workflow, key.branch, "0" * 40)
+          assert find_push_run(CLIENT.request, absent) is None
+          raw = json.dumps({"schema":1,"request_id":"live-88","base_sha":"892c8b3006b6d44d42f1f599315c08a6d686e386","execution":["pr_merge.py","branch_delete.py"],"parameters":{"pr_number":88,"expected_head_sha":"892c8b3006b6d44d42f1f599315c08a6d686e386"}}).encode()
+          request = parse_push_request(raw, branch="run/serial/live-88", route="serial", workflow="serial_run.yml", routes=route_registry, validate_parameters=lambda chain, parameters: parse_pr_parameters(parameters))
+          assert request.execution == ("pr_merge.py","branch_delete.py") and request.request_id == "live-88"
+          print("P4_LIVE_LOOKUP_PASS", run["id"], "ABSENT_PASS", "PARSER_PASS")
+          PY
       - name: Report exact evidence
         run: echo "P4_REGRESSION_PASS 892c8b3006b6d44d42f1f599315c08a6d686e386"
