@@ -1,4 +1,5 @@
 # FileRank: C
+# Separate resume-only verification push; no execution request publication.
 name: Controller C5-B2 isolated state probe
 on:
   push:
