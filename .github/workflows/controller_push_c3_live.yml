@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      contents: write
+      contents: read
       actions: read
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -26,7 +26,10 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "b9b7d69417fb867c98fa839922dd5eafbaff381b"
           python3 -B - <<'PY'
-          import json, subprocess, time
+          import json, os, time
+          from urllib.request import Request, build_opener, HTTPRedirectHandler, urlopen
+          from urllib.error import HTTPError
+          from urllib.parse import urlsplit
           from work.github.controller_push import ControllerPush
           from work.libs.controller import ControllerState
           from work.libs.github import CLIENT, WorkflowRegistry
@@ -41,34 +44,40 @@ jobs:
           def raw(identifier):
               return (json.dumps({"schema":1,"request_id":identifier,"base_sha":base,"execution":["pr_merge.py"],"parameters":{"pr_number":97,"expected_head_sha":"b9b7d69417fb867c98fa839922dd5eafbaff381b"}},separators=(",",":"))+"\n").encode()
           def api(method, endpoint, payload=None):
-              assert endpoint == root or endpoint.startswith(root + "/")
-              if method != "GET":
-                  assert method == "POST"
-                  assert endpoint in [root+"/git/trees",root+"/git/commits",root+"/git/refs"]
-                  if endpoint.endswith("/trees"):
-                      assert payload["tree"] == [{"path":"request.json","mode":"100644","type":"blob","content":raw(token_id).decode()}]
-                  if endpoint.endswith("/commits"):
-                      assert payload["parents"] == [base] and payload["message"] == "Controller request "+token_id
-                  if endpoint.endswith("/refs"):
-                      assert payload["ref"] == "refs/heads/run/single/"+token_id
-                  writes.append(endpoint)
+              assert method == "GET" and (endpoint == root or endpoint.startswith(root+"/"))
               return CLIENT.request(method, endpoint, payload)
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  return None
           def read_log(job):
-              return subprocess.run(["gh","api",root+"/actions/jobs/"+str(job)+"/logs"],check=True,capture_output=True,text=True,timeout=30).stdout
+              url = os.environ["GITHUB_API_URL"] + "/" + root + "/actions/jobs/" + str(job) + "/logs"
+              req = Request(url, headers={"Authorization":"Bearer "+os.environ["GH_TOKEN"],"Accept":"application/vnd.github+json","X-GitHub-Api-Version":"2022-11-28"})
+              try:
+                  with build_opener(NoRedirect()).open(req, timeout=30) as response:
+                      return response.read().decode("utf-8")
+              except HTTPError as error:
+                  print("C3_LOG_HTTP",job,error.code,flush=True)
+                  if error.code not in (301,302,303,307,308):
+                      raise ValueError("Job log API status "+str(error.code)) from None
+                  location = error.headers["Location"]
+                  parsed = urlsplit(location)
+                  assert parsed.scheme == "https" and parsed.hostname and not parsed.username and not parsed.password
+                  try:
+                      with urlopen(Request(location),timeout=30) as response:
+                          return response.read().decode("utf-8")
+                  except HTTPError as follow:
+                      raise ValueError("Job log download status "+str(follow.code)) from None
           def adapter(identifier, api_binding):
               return ControllerPush(repo,1473784826,"main","c3-pr97-live","probe","single",identifier,raw(identifier),routes,read_log,api=api_binding)
           def readonly(method, endpoint, payload=None):
               assert method == "GET"
               return api(method,endpoint,payload)
           state = ControllerState("c3-pr97-live",("probe",),phase="waiting",detail="Execution intent")
-          created = adapter(token_id, api)
-          assert created.verify(state).status == "waiting"
-          assert writes == []
+          created = adapter(token_id,readonly)
           sha = created.execute(state)
-          assert len(writes) == 3
-          assert created.execute(state) == sha and len(writes) == 3
-          print("C3_LIVE_PUBLICATION", sha, "writes", len(writes), flush=True)
-          status = adapter(token_id,readonly).verify(state)
+          assert sha == "86201968ec4ca4802a1d8712438e6732a7fcc358"
+          print("C3_LIVE_PUBLICATION_READBACK",sha,flush=True)
+          status = created.verify(state)
           print("C3_LIVE_TOKEN_INGRESS", status.status, status.evidence, flush=True)
           observed = adapter(owner_id,readonly)
           assert observed.execute(state) == "9037f949433475498e53f4a638c84b1b02c19f5a"
@@ -82,6 +91,6 @@ jobs:
           evidence = json.loads(result.evidence)
           assert evidence["head_sha"] == "9037f949433475498e53f4a638c84b1b02c19f5a" and evidence["effect"] == "validation-only"
           assert adapter(owner_id,readonly).verify(state) == result
-          assert len(writes) == 3
+          assert writes == []
           print("C3_LIVE_VERIFIED", json.dumps(evidence,sort_keys=True), flush=True)
           PY
