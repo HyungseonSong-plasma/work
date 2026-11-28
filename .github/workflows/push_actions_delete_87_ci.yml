@@ -1,0 +1,28 @@
+name: Push Actions deletion candidate regression
+on:
+  push:
+    branches: [test/push-actions-delete-87-ci]
+    paths: [.github/workflows/push_actions_delete_87_ci.yml]
+permissions:
+  contents: read
+jobs:
+  regression:
+    if: ${{ github.repository_id == '1473784826' && github.actor_id == '189476866' && github.run_attempt == '1' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 0ba7de687829b8514adaad098848803c364f9f28
+          persist-credentials: false
+      - name: Verify exact candidate and full test suite
+        run: |
+          test "$(git rev-parse HEAD)" = "0ba7de687829b8514adaad098848803c364f9f28"
+          PYTHONPATH=src python3 -m work test
+      - name: Strict snapshot comparison
+        run: |
+          git fetch --no-tags --depth=1 origin a37634a9020a24ffa5ad3d979e9264810fbdf6d5
+          git worktree add --detach "$RUNNER_TEMP/work-baseline" a37634a9020a24ffa5ad3d979e9264810fbdf6d5
+          python3 tests/verification/compare.py --baseline "$RUNNER_TEMP/work-baseline" --baseline-sha a37634a9020a24ffa5ad3d979e9264810fbdf6d5 --candidate "$GITHUB_WORKSPACE" --candidate-sha 0ba7de687829b8514adaad098848803c364f9f28
+      - name: Evidence
+        run: echo "P4_ACTIONS_PUSH_PASS 0ba7de687829b8514adaad098848803c364f9f28"
