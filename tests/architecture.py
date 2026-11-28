@@ -12,6 +12,7 @@ LIBRARIES = {
     "work": frozenset(),
     "work.libs": frozenset(),
     "work.libs.frame": frozenset(),
+    "work.libs.controller": frozenset(("work.libs.frame",)),
     "work.libs.command": frozenset(("work.libs.frame",)),
     "work.libs._github_transport": frozenset(),
     "work.libs.github": frozenset(("work.libs.frame", "work.libs._github_transport")),
