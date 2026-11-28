@@ -19,7 +19,10 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "892c8b3006b6d44d42f1f599315c08a6d686e386"
           PYTHONPATH=src python3 -m work test
-      - name: Existing independent semantic probe
-        run: PYTHONPATH=src python3 tests/verification/semantic_probe.py
+      - name: Existing independent strict snapshot comparison
+        run: |
+          git fetch --no-tags --depth=1 origin 314b81ec2b4a72210646787135cd77801d7fb01e
+          git worktree add --detach "$RUNNER_TEMP/work-baseline" 314b81ec2b4a72210646787135cd77801d7fb01e
+          python3 tests/verification/compare.py --baseline "$RUNNER_TEMP/work-baseline" --baseline-sha 314b81ec2b4a72210646787135cd77801d7fb01e --candidate "$GITHUB_WORKSPACE" --candidate-sha 892c8b3006b6d44d42f1f599315c08a6d686e386
       - name: Report exact evidence
         run: echo "P4_REGRESSION_PASS 892c8b3006b6d44d42f1f599315c08a6d686e386"
