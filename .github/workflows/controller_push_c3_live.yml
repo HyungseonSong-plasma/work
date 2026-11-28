@@ -1,0 +1,87 @@
+name: C3 live Push adapter contract
+on:
+  push:
+    branches: [test/controller-push-c3-97-live]
+    paths: [.github/workflows/controller_push_c3_live.yml]
+permissions: {}
+jobs:
+  live:
+    if: github.repository_id == '1473784826' && github.actor_id == '189476866' && github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: b9b7d69417fb867c98fa839922dd5eafbaff381b
+          persist-credentials: false
+      - name: Exact candidate live publication and reconciliation
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHONPATH: ${{ github.workspace }}/src
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "b9b7d69417fb867c98fa839922dd5eafbaff381b"
+          python3 -B - <<'PY'
+          import json, subprocess, time
+          from work.github.controller_push import ControllerPush
+          from work.libs.controller import ControllerState
+          from work.libs.github import CLIENT, WorkflowRegistry
+          repo = "HyungseonSong-plasma/work"
+          base = "279e62a1a1456e5731bb3556f354a5d2560582ec"
+          owner_id = "probe-c3-pr97-owner-01"
+          token_id = "probe-c3-pr97-token-01"
+          root = "repos/" + repo
+          routes = WorkflowRegistry()
+          routes.register(("pr_merge.py",), "single_run.yml")
+          writes = []
+          def raw(identifier):
+              return (json.dumps({"schema":1,"request_id":identifier,"base_sha":base,"execution":["pr_merge.py"],"parameters":{"pr_number":97,"expected_head_sha":"b9b7d69417fb867c98fa839922dd5eafbaff381b"}},separators=(",",":"))+"\n").encode()
+          def api(method, endpoint, payload=None):
+              assert endpoint == root or endpoint.startswith(root + "/")
+              if method != "GET":
+                  assert method == "POST"
+                  assert endpoint in [root+"/git/trees",root+"/git/commits",root+"/git/refs"]
+                  if endpoint.endswith("/trees"):
+                      assert payload["tree"] == [{"path":"request.json","mode":"100644","type":"blob","content":raw(token_id).decode()}]
+                  if endpoint.endswith("/commits"):
+                      assert payload["parents"] == [base] and payload["message"] == "Controller request "+token_id
+                  if endpoint.endswith("/refs"):
+                      assert payload["ref"] == "refs/heads/run/single/"+token_id
+                  writes.append(endpoint)
+              return CLIENT.request(method, endpoint, payload)
+          def read_log(job):
+              return subprocess.run(["gh","api",root+"/actions/jobs/"+str(job)+"/logs"],check=True,capture_output=True,text=True,timeout=30).stdout
+          def adapter(identifier, api_binding):
+              return ControllerPush(repo,1473784826,"main","c3-pr97-live","probe","single",identifier,raw(identifier),routes,read_log,api=api_binding)
+          def readonly(method, endpoint, payload=None):
+              assert method == "GET"
+              return api(method,endpoint,payload)
+          state = ControllerState("c3-pr97-live",("probe",),phase="waiting",detail="Execution intent")
+          created = adapter(token_id, api)
+          assert created.verify(state).status == "waiting"
+          assert writes == []
+          sha = created.execute(state)
+          assert len(writes) == 3
+          assert created.execute(state) == sha and len(writes) == 3
+          print("C3_LIVE_PUBLICATION", sha, "writes", len(writes), flush=True)
+          status = adapter(token_id,readonly).verify(state)
+          print("C3_LIVE_TOKEN_INGRESS", status.status, status.evidence, flush=True)
+          observed = adapter(owner_id,readonly)
+          assert observed.execute(state) == "9037f949433475498e53f4a638c84b1b02c19f5a"
+          for _ in range(24):
+              result = observed.verify(state)
+              print("C3_LIVE_OWNER", result.status, result.evidence, flush=True)
+              if result.status != "waiting":
+                  break
+              time.sleep(5)
+          assert result.status == "complete", result
+          evidence = json.loads(result.evidence)
+          assert evidence["head_sha"] == "9037f949433475498e53f4a638c84b1b02c19f5a" and evidence["effect"] == "validation-only"
+          assert adapter(owner_id,readonly).verify(state) == result
+          assert len(writes) == 3
+          print("C3_LIVE_VERIFIED", json.dumps(evidence,sort_keys=True), flush=True)
+          PY
