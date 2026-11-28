@@ -1,8 +1,8 @@
 # FileRank: C
 name: Controller CLI prototype
 
-# C5-B1: one isolated, read-only workflow entrypoint experiment.
-# No operational request routing, credentials or state mutation.
+# C5-B1/B2: isolated CLI and state-only experiments.
+# No operational request routing or request publication.
 on:
   push:
     branches:
@@ -57,3 +57,64 @@ jobs:
           echo "C5_B1_DIGEST_REJECT_PASS exit=$code"
           test -z "$(git status --porcelain)"
           echo 'C5_B1_VERIFIED source=58c70e0dc6def37bf0a18d11d482e45fed268da7'
+
+  initialize:
+    if: ${{ github.repository_id == '1473784826' && github.actor_id == '189476866' && github.run_attempt == '1' && github.event.head_commit.message == 'C5-B2 initialize isolated CLI state' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 58c70e0dc6def37bf0a18d11d482e45fed268da7
+          persist-credentials: false
+      - name: Initialize one fixed test plan using the actual CLI
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHONPATH: ${{ github.workspace }}/src
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "58c70e0dc6def37bf0a18d11d482e45fed268da7"
+          test "$(git rev-parse HEAD^{tree})" = "642717c5cfb2be8f14526a4adc86f9875caee0c3"
+          python3 -B -P - <<'PY'
+          import hashlib, json, os, subprocess, sys, tempfile
+          from pathlib import Path
+          from urllib.error import HTTPError
+          from work.libs.github import CLIENT
+          root = "repos/HyungseonSong-plasma/work/git/"
+          digest = "cecdfb9a3571968e573dd5e4fcddf654f25f821addd80f56e2639962227e0401"
+          raw = "{\"schema\":1,\"repository\":\"HyungseonSong-plasma/work\",\"repository_id\":1473784826,\"default_branch\":\"main\",\"tasks\":[{\"name\":\"c5-b2-probe\",\"route\":\"single\",\"request\":{\"schema\":1,\"request_id\":\"probe-c5-b2-pr99-01\",\"base_sha\":\"58c70e0dc6def37bf0a18d11d482e45fed268da7\",\"execution\":[\"pr_merge.py\"],\"parameters\":{\"pr_number\":99,\"expected_head_sha\":\"c06e6f9071079bdf3bb062a8e012dead9d6fccb3\"}}}]}\n".encode()
+          assert hashlib.sha256(raw).hexdigest() == digest
+          assert os.environ["GITHUB_API_URL"] == "https://api.github.com"
+          def absent(branch):
+              try:
+                  CLIENT.request("GET", root+"ref/heads/"+branch)
+              except HTTPError as error:
+                  assert error.code == 404
+              else:
+                  raise ValueError("Unexpected existing ref.")
+          state_branch = "controller-state/"+digest
+          request_branch = "run/single/probe-c5-b2-pr99-01"
+          absent(state_branch)
+          absent(request_branch)
+          expected = {"plan_id":digest,"tasks":["c5-b2-probe"],"evidence":[],"phase":"ready","detail":"","done":False,"current":"c5-b2-probe"}
+          with tempfile.TemporaryDirectory() as tmp:
+              path = Path(tmp)/"plan.json"
+              path.write_bytes(raw)
+              def cli(op):
+                  return subprocess.run([sys.executable,"-B","-P","-m","work","controller",op,"--plan",str(path),"--sha256",digest],capture_output=True,text=True,timeout=90)
+              init = cli("init")
+              assert init.returncode == 0, init.stderr
+              assert json.loads(init.stdout) == expected and not init.stderr
+              ref = CLIENT.request("GET",root+"ref/heads/"+state_branch)["object"]["sha"]
+              status = cli("status")
+              assert status.returncode == 0 and json.loads(status.stdout) == expected and not status.stderr
+              duplicate = cli("init")
+              assert duplicate.returncode == 1 and not duplicate.stdout
+              assert duplicate.stderr.strip() == "controller: operation not confirmed: Controller ref already exists."
+              assert CLIENT.request("GET",root+"ref/heads/"+state_branch)["object"]["sha"] == ref
+              absent(request_branch)
+              print("C5_B2_INIT_VERIFIED",json.dumps({"state":expected,"state_sha":ref,"duplicate_init_exit":duplicate.returncode},sort_keys=True))
+          PY
