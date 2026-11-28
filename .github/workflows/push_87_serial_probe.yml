@@ -1,0 +1,55 @@
+name: Push execution 87 serial contract probe
+on:
+  push:
+    branches:
+      - 'test/push-execution-87/serial-*'
+    paths:
+      - 'diagnostics/push-87/request.json'
+permissions:
+  contents: read
+jobs:
+  first:
+    if: ${{ github.repository_id == '1473784826' && github.actor_id == '189476866' && (github.ref == 'refs/heads/test/push-execution-87/serial-002' || github.ref == 'refs/heads/test/push-execution-87/serial-003') && github.run_attempt == '1' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Strict request validation and inert first stage
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          def unique(pairs):
+              result = {}
+              for k, v in pairs:
+                  if k in result:
+                      raise ValueError("duplicate JSON key")
+                  result[k] = v
+              return result
+          def reject_constant(value):
+              raise ValueError("nonstandard JSON constant")
+          try:
+              p = Path("diagnostics/push-87/request.json")
+              if p.is_symlink() or not p.is_file() or p.stat().st_size > 8192:
+                  raise ValueError("invalid request file")
+              data = json.loads(p.read_text(encoding="utf-8"), object_pairs_hook=unique, parse_constant=reject_constant)
+              suffix = os.environ["GITHUB_REF"].rsplit("/", 1)[1]
+              expected = {"schema": 1, "request_id": "87-" + suffix, "base_sha": "314b81ec2b4a72210646787135cd77801d7fb01e", "execution": ["probe_first", "probe_second"], "parameters": {"marker": "PUSH_87_SERIAL"}}
+              if type(data) is not dict or data != expected or type(data["schema"]) is not int:
+                  raise ValueError("unknown or invalid request")
+          except (ValueError, OSError, UnicodeError):
+              print("PUSH_87_REQUEST_REJECTED", flush=True)
+              raise SystemExit(1)
+          print(json.dumps({"probe": "PUSH_87_FIRST_PASS", "request": data, "sha": os.environ["GITHUB_SHA"], "ref": os.environ["GITHUB_REF"], "event": os.environ["GITHUB_EVENT_NAME"], "run_id": os.environ["GITHUB_RUN_ID"], "attempt": os.environ["GITHUB_RUN_ATTEMPT"]}, sort_keys=True))
+          PY
+  second:
+    needs: first
+    if: ${{ needs.first.result == 'success' && github.run_attempt == '1' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Inert second stage
+        run: echo PUSH_87_SECOND_PASS

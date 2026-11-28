@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "request_id": "87-serial-002",
+  "base_sha": "314b81ec2b4a72210646787135cd77801d7fb01e",
+  "execution": [
+    "probe_first",
+    "probe_second"
+  ],
+  "parameters": {
+    "marker": "PUSH_87_SERIAL"
+  }
+}
