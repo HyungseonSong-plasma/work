@@ -70,6 +70,8 @@ def _allowed(source, target, lazy):
         return target in LIBRARIES[source]
     if root == "work.config":
         return False
+    if source == "work.github.controller" and target == "work.libs.controller":
+        return True
     if root == "work.github":
         return dependency in ("work.github", "work.config") or target in DOMAIN_LIBS
     if root == "work.app":
