@@ -134,7 +134,8 @@ class PushRemote:
             return result
         if path.startswith("/issues/comments/"):
             return self.approval
-        if path.startswith("/actions/workflows/push_single_request.yml/runs?"):
+        if any(path.startswith("/actions/workflows/push_"+route+"_request.yml/runs?")
+               for route in ("single", "serial", "actions_delete")):
             rows = [] if self.ingress is None else [self.ingress]
             return {"total_count": len(rows), "workflow_runs": rows}
         if path.startswith("/actions/workflows/push_request_validation.yml/runs?"):
@@ -151,25 +152,28 @@ class PushRemote:
     def evidence(self, adapter, *, apply=False):
         import json
         common = {"repository": self.repo, "head_repository": self.repo,
-                  "run_attempt": 1, "status": "completed", "conclusion": "success", "actor": {"id": 7}}
+                  "run_attempt": 1, "status": "completed", "conclusion": "success", "actor": {"id": 7},
+                  "created_at": "2026-11-28T12:00:00Z"}
         self.ingress = dict(common, id=11, workflow_id=21, path=".github/workflows/"+adapter.ingress,
                             head_branch=adapter.branch, head_sha=self.branch, event="push")
         self.worker = dict(common, id=12, workflow_id=22, path=".github/workflows/push_request_validation.yml",
                            head_branch="main", head_sha=self.base, event="workflow_run")
+        execution = json.loads(adapter.raw)["execution"]
+        selected = {{"pr_merge.py": "merge", "branch_delete.py": "delete", "delete actions": "actions_delete"}[x] for x in execution}
         names = ("validate", "merge", "delete", "actions_delete")
         self.jobs = [{"id": i+31, "run_id": 12, "name": name, "status": "completed",
-                      "conclusion": "success" if name == "validate" or (apply and name == "merge") else "skipped"}
+                      "conclusion": "success" if name == "validate" or (apply and name in selected) else "skipped"}
                      for i, name in enumerate(names)]
         received = {"probe": "PUSH_REQUEST_RECEIVED", "ingress_run_id": 11, "push_sha": self.branch,
                     "branch": adapter.branch, "worker_run_id": 12, "worker_sha": self.base}
         passed = {"probe": "PUSH_WORKER_VALIDATION_PASS", "request_id": adapter.request_id,
-                  "execution": ["pr_merge.py"], "ingress_run_id": 11, "push_sha": self.branch,
+                  "execution": execution, "ingress_run_id": 11, "push_sha": self.branch,
                   "worker_run_id": 12, "worker_sha": self.base, "mutation": False, "apply_requested": apply}
         log = "\n".join("2026-11-28T12:00:00.123Z "+json.dumps(x) for x in (received, passed))
-        self.logs = {31: log, 32: log}
+        self.logs = {job["id"]: log for job in self.jobs}
 
 
-def push_fixture(request_id="probe-c3", effect=None):
+def push_fixture(request_id="probe-c3", effect=None, route="single"):
     import json
     from work.github.controller_push import ControllerPush
     from work.libs.github import WorkflowRegistry
@@ -177,10 +181,15 @@ def push_fixture(request_id="probe-c3", effect=None):
     remote = PushRemote(base)
     routes = WorkflowRegistry()
     routes.register(("pr_merge.py",), "single_run.yml")
+    routes.register(("pr_merge.py", "branch_delete.py"), "serial_run.yml")
+    execution = {"single": ["pr_merge.py"], "serial": ["pr_merge.py", "branch_delete.py"],
+                 "actions-delete": ["delete actions"]}[route]
+    parameters = ({"run_id": 8, "expected_head_sha": "c"*40, "expected_run_attempt": 1}
+                  if route == "actions-delete" else {"pr_number": 8, "expected_head_sha": "c"*40})
     data = {"schema": 1, "request_id": request_id, "base_sha": base,
-            "execution": ["pr_merge.py"], "parameters": {"pr_number": 8, "expected_head_sha": "c"*40}}
+            "execution": execution, "parameters": parameters}
     raw = json.dumps(data).encode()
-    adapter = ControllerPush("owner/repo", 42, "main", "plan-v1", "first", "single", request_id,
+    adapter = ControllerPush("owner/repo", 42, "main", "plan-v1", "first", route, request_id,
                              raw, routes, lambda job: remote.logs[job], effect, api=remote)
     pending = ControllerState("plan-v1", ("first",), phase="waiting", detail="Execution intent")
     return remote, adapter, pending
@@ -536,3 +545,52 @@ class ControllerContract(TestSuite):
                                               "from work.libs.controller import Task"))
 
         self.run_contract(check=check)
+
+    def test_push_registered_routes(self):
+        cases = (("serial", "serial"), ("actions_delete", "actions-delete"))
+
+        def check(ctx, route):
+            remote, adapter, pending = push_fixture(route=route)
+            adapter.execute(pending)
+            remote.evidence(adapter)
+            self.assertEqual(adapter.verify(pending).status, "complete")
+
+        self.run_cases(cases, check)
+
+    def test_push_lost_publication_response_and_pending_worker(self):
+        def check(ctx):
+            remote, adapter, pending = push_fixture()
+            def lose_response(method, endpoint, payload=None):
+                result = remote(method, endpoint, payload)
+                if method == "POST" and endpoint.endswith("/git/refs"):
+                    raise TimeoutError("publication ambiguous")
+                return result
+            losing = replace(adapter, api=lose_response)
+            with self.assertRaises(TimeoutError):
+                losing.execute(pending)
+            self.assertIsNotNone(remote.branch)
+            writes = len([row for row in remote.calls if row[0] != "GET"])
+            remote.evidence(adapter)
+            remote.worker["status"] = "in_progress"
+            self.assertEqual(adapter.verify(pending).status, "waiting")
+            remote.worker["status"] = "completed"
+            self.assertEqual(adapter.verify(pending).status, "complete")
+            self.assertEqual(writes, len([row for row in remote.calls if row[0] != "GET"]))
+
+        self.run_contract(check=check)
+
+    def test_push_incomplete_and_duplicate_worker_listing(self):
+        cases = (("incomplete", False), ("duplicate", True))
+
+        def check(ctx, duplicate):
+            remote, adapter, pending = push_fixture()
+            adapter.execute(pending)
+            remote.evidence(adapter)
+            def bad_listing(method, endpoint, payload=None):
+                result = remote(method, endpoint, payload)
+                if "/push_request_validation.yml/runs?" in endpoint:
+                    return {"total_count": 2, "workflow_runs": [remote.worker, remote.worker] if duplicate else [remote.worker]}
+                return result
+            self.assert_rejected(replace(adapter, api=bad_listing).verify, pending)
+
+        self.run_cases(cases, check)

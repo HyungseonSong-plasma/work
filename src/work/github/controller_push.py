@@ -235,14 +235,17 @@ class ControllerPush:
             raise ValueError("Worker job identity mismatch.")
         return {row["name"]: row for row in rows}
 
-    def _worker(self, ingress, head):
+    def _worker(self, ingress, head, created):
+        if not isinstance(created, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", created):
+            raise ValueError("Invalid ingress creation time.")
         req = self._request
         query = urlencode({"branch": self.default_branch, "head_sha": req.base_sha,
-                           "event": "workflow_run", "per_page": 100})
+                           "event": "workflow_run", "created": ">=" + created, "per_page": 100})
         path = self.root + "/actions/workflows/push_request_validation.yml/runs?" + query
         rows = _rows(self.api("GET", path), "workflow_runs")
         found = []
         seen = set()
+        pending = False
         for row in rows:
             worker = _id(row["id"])
             if worker in seen:
@@ -251,11 +254,14 @@ class ControllerPush:
             if (row["path"], row["head_sha"], row["head_branch"], row["event"]) != (
                     _RECEIVER, req.base_sha, self.default_branch, "workflow_run"):
                 raise ValueError("Unexpected receiver listing.")
+            if row["created_at"] < created:
+                raise ValueError("Receiver precedes ingress.")
             if row["status"] != "completed":
+                pending = True
                 continue
             run = self.api("GET", self.root + f"/actions/runs/{worker}")
             if any(run[key] != row[key] for key in (
-                    "id", "path", "head_sha", "head_branch", "event", "run_attempt", "status", "conclusion")):
+                    "id", "path", "head_sha", "head_branch", "event", "run_attempt", "status", "conclusion", "created_at")):
                 raise ValueError("Worker identity changed.")
             for field in ("repository", "head_repository"):
                 if (run[field]["full_name"], run[field]["id"]) != (self.repository, self.repository_id):
@@ -277,7 +283,7 @@ class ControllerPush:
             found.append((run, jobs, expected, expected in _markers(log, "PUSH_WORKER_VALIDATION_PASS")))
         if len(found) > 1:
             raise ValueError("Ambiguous correlated workers.")
-        return found[0] if found else None
+        return found[0] if found and not pending else None
 
     def verify(self, state):
         self._state(state)
@@ -297,7 +303,7 @@ class ControllerPush:
             return Verification("waiting", "Ingress pending.")
         if run["conclusion"] != "success":
             return Verification("blocked", "Ingress failed: " + str(ingress))
-        result = self._worker(ingress, head)
+        result = self._worker(ingress, head, run["created_at"])
         if result is None:
             return Verification("waiting", "Correlated completed worker not visible.")
         worker, jobs, expected, passed = result
