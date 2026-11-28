@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "request_id": "apply-manual-87-single-merge-001",
+  "base_sha": "bf234ca341f3ae6a7ec84e873f33fa0ec527eee3",
+  "execution": [
+    "pr_merge.py"
+  ],
+  "parameters": {
+    "pr_number": 91,
+    "expected_head_sha": "1e6c1a73f84bf1e9e16af5b8b878c10a3204ca95"
+  }
+}
