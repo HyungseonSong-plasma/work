@@ -30,6 +30,67 @@ def fixture():
     return frame, store, calls, registry, first, second
 
 
+class StateRemote:
+    """Minimal append-only Git data API simulator, including competing updates."""
+
+    def __init__(self):
+        self.ref = None
+        self.objects = {}
+        self.calls = []
+        self.counter = 0
+        self.before_patch = None
+        self.lose_response = False
+
+    def _save(self, data):
+        self.counter += 1
+        sha = f"{self.counter:040x}"
+        self.objects[sha] = dict(data, sha=sha)
+        return self.objects[sha]
+
+    def _ref(self):
+        return {"ref": "refs/heads/controller-state/plan-v1",
+                "object": {"type": "commit", "sha": self.ref}}
+
+    def __call__(self, method, endpoint, payload=None):
+        from urllib.error import HTTPError
+        import base64
+        self.calls.append((method, endpoint, payload))
+        kind = endpoint.split("/git/", 1)[1]
+        if method == "GET":
+            if kind.startswith("ref/"):
+                if self.ref is None:
+                    raise HTTPError(endpoint, 404, "missing", {}, None)
+                return self._ref()
+            return self.objects[kind.rsplit("/", 1)[1]]
+        if method == "POST" and kind == "trees":
+            row = payload["tree"][0]
+            raw = row["content"].encode("ascii")
+            blob = self._save({"encoding": "base64", "size": len(raw),
+                               "content": base64.b64encode(raw).decode("ascii")})
+            return self._save({"truncated": False, "tree": [
+                {"path": row["path"], "mode": row["mode"], "type": row["type"], "sha": blob["sha"]}]})
+        if method == "POST" and kind == "commits":
+            return self._save({"tree": {"sha": payload["tree"]},
+                               "parents": payload["parents"], "message": payload["message"]})
+        if method == "POST" and kind == "refs":
+            if self.ref is not None:
+                raise HTTPError(endpoint, 422, "exists", {}, None)
+            self.ref = payload["sha"]
+            return self._ref()
+        if method == "PATCH" and kind.startswith("refs/"):
+            if self.before_patch:
+                callback, self.before_patch = self.before_patch, None
+                callback()
+            if payload["force"] is not False or self.objects[payload["sha"]]["parents"] != [self.ref]:
+                raise HTTPError(endpoint, 422, "non-fast-forward", {}, None)
+            self.ref = payload["sha"]
+            if self.lose_response:
+                raise TimeoutError("write outcome unknown")
+            return self._ref()
+        raise AssertionError((method, endpoint, payload))
+
+
+
 @register("controller")
 class ControllerContract(TestSuite):
     def test_one_task_and_evidence_gate(self):
@@ -162,5 +223,112 @@ class ControllerContract(TestSuite):
                 self.assertTrue(source_violations(path, "import " + target))
             self.assertTrue(source_violations("src/work/libs/frame.py", "import work.libs.controller"))
             self.assertTrue(source_violations("src/work/app/cli.py", "import work.libs.controller"))
+
+        self.run_contract(check=check)
+
+    def test_store_initialize_and_resume(self):
+        def check(ctx):
+            from work.github.controller import ControllerStore
+            remote = StateRemote()
+            store = ControllerStore("owner/repo", "plan-v1", api=remote)
+            initial = ControllerState("plan-v1", ("first", "second"))
+            self.assertTrue(store.initialize(initial))
+            root = remote.ref
+            self.assertEqual(remote.objects[root]["parents"], [])
+            self.assert_rejected(store.initialize, initial)
+            self.assertEqual(remote.ref, root)
+            frame, _, _, registry, first, second = fixture()
+            first.verify.return_value = Verification("waiting", "CI pending")
+            runner = ControllerFrame("plan-v1", registry, store.restore, store.checkpoint)
+            self.assertEqual(runner.run().phase, "waiting")
+            resumed = ControllerStore("owner/repo", "plan-v1", api=remote)
+            runner = ControllerFrame("plan-v1", registry, resumed.restore, resumed.checkpoint)
+            first.verify.return_value = Verification("complete", "run-1")
+            self.assertEqual(runner.run().evidence, ("run-1",))
+            first.execute.assert_called_once()
+            second.execute.assert_not_called()
+            self.assertEqual(resumed.restore().evidence, ("run-1",))
+
+        self.run_contract(check=check)
+
+    def test_store_conflict_and_distinct_contenders(self):
+        def check(ctx):
+            from urllib.error import HTTPError
+            from work.github.controller import ControllerStore
+            remote = StateRemote()
+            one = ControllerStore("owner/repo", "plan-v1", api=remote)
+            two = ControllerStore("owner/repo", "plan-v1", api=remote)
+            initial = ControllerState("plan-v1", ("first",))
+            one.initialize(initial)
+            two.restore()
+            pending = replace(initial, phase="waiting", detail="Execution intent")
+            remote.before_patch = lambda: two.checkpoint(initial, pending)
+            with self.assertRaises(HTTPError):
+                one.checkpoint(initial, pending)
+            messages = [payload["message"] for method, path, payload in remote.calls
+                        if method == "POST" and path.endswith("/commits")]
+            self.assertEqual(len(messages), len(set(messages)))
+            self.assertEqual(one.restore(), pending)
+            self.assert_rejected(two.checkpoint, initial, pending)
+            self.assertEqual(two.restore(), pending)
+
+        self.run_contract(check=check)
+
+    def test_store_stale_and_ambiguous_write(self):
+        def check(ctx):
+            from work.github.controller import ControllerStore
+            remote = StateRemote()
+            one = ControllerStore("owner/repo", "plan-v1", api=remote)
+            two = ControllerStore("owner/repo", "plan-v1", api=remote)
+            initial = ControllerState("plan-v1", ("first",))
+            one.initialize(initial)
+            two.restore()
+            pending = replace(initial, phase="waiting", detail="intent")
+            remote.lose_response = True
+            with self.assertRaises(TimeoutError):
+                one.checkpoint(initial, pending)
+            count = len([row for row in remote.calls if row[0] == "POST"])
+            self.assert_rejected(one.checkpoint, initial, pending)
+            self.assert_rejected(two.checkpoint, initial, pending)
+            self.assertEqual(count, len([row for row in remote.calls if row[0] == "POST"]))
+            self.assertEqual(one.restore(), pending)
+
+        self.run_contract(check=check)
+
+    def test_store_invalid_state_and_transition(self):
+        def check(ctx):
+            from work.github.controller import ControllerStore
+            remote = StateRemote()
+            store = ControllerStore("owner/repo", "plan-v1", api=remote)
+            initial = ControllerState("plan-v1", ("first", "second"))
+            self.assert_rejected(ControllerStore, "owner/repo", "../main", api=remote)
+            store.initialize(initial)
+            for invalid in (replace(initial, evidence=("premature",)),
+                            replace(initial, plan_id="other"),
+                            replace(initial, tasks=("second", "first")),
+                            replace(initial, phase="blocked", detail="bad")):
+                store.restore()
+                count = len(remote.calls)
+                self.assert_rejected(store.checkpoint, initial, invalid)
+                self.assertEqual(len(remote.calls), count)
+            tree = remote.objects[remote.objects[remote.ref]["tree"]["sha"]]
+            tree["truncated"] = True
+            self.assert_rejected(store.restore)
+            tree["truncated"] = False
+            blob = remote.objects[tree["tree"][0]["sha"]]
+            blob["size"] += 1
+            self.assert_rejected(store.restore)
+
+        self.run_contract(check=check)
+
+    def test_store_architecture_boundary(self):
+        def check(ctx):
+            from tests.architecture import source_violations
+            self.assertEqual(source_violations("src/work/github/controller.py",
+                                              "from work.libs.controller import ControllerState"), ())
+            self.assertTrue(source_violations("src/work/github/push.py",
+                                              "from work.libs.controller import ControllerState"))
+            self.assertTrue(source_violations("src/work/app/cli.py",
+                                              "from work.libs.controller import ControllerState"))
 
         self.run_contract(check=check)
