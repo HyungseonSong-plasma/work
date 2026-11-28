@@ -332,3 +332,164 @@ class RoutingContract(TestSuite):
             self.assertEqual(result.returncode, 0, result.stderr)
 
         self.run_contract(check=check)
+
+
+    def test_push_request_routes_and_validates_parameters(self):
+        def check(ctx):
+            import json
+            from work.libs.github import parse_pr_parameters
+            from work.libs.workflow import parse_push_request
+
+            raw = json.dumps({"schema": 1, "request_id": "request-7",
+                              "base_sha": "b" * 40,
+                              "execution": ["pr_merge.py", "branch_delete.py"],
+                              "parameters": {"pr_number": 7, "expected_head_sha": "a" * 40}}).encode()
+            validator = Mock(side_effect=lambda chain, params: parse_pr_parameters(params))
+            request = parse_push_request(raw, branch="run/serial/request-7", route="serial",
+                                         workflow="serial_run.yml", routes=route_registry,
+                                         validate_parameters=validator)
+            self.assertEqual((request.request_id, request.base_sha, request.execution, request.workflow),
+                             ("request-7", "b" * 40, ("pr_merge.py", "branch_delete.py"), "serial_run.yml"))
+            self.assertEqual(request.parameters, '{"expected_head_sha":"' + "a" * 40 + '","pr_number":7}')
+            validator.assert_called_once_with(request.execution, request.parameters)
+
+        self.run_contract(check=check)
+
+    def test_push_request_rejects_invalid_inputs(self):
+        import json
+        base = {"schema": 1, "request_id": "request-7", "base_sha": "b" * 40,
+                "execution": ["pr_merge.py"], "parameters": {"pr_number": 7, "expected_head_sha": "a" * 40}}
+        raw = json.dumps(base).encode()
+        cases = (
+            ("malformed", b"{", "run/single/request-7", "single_run.yml"),
+            ("invalid_utf8", b"\xff", "run/single/request-7", "single_run.yml"),
+            ("duplicate_root", raw.replace(b'"schema": 1', b'"schema": 1, "schema": 1'), "run/single/request-7", "single_run.yml"),
+            ("duplicate_nested", raw.replace(b'"pr_number": 7', b'"pr_number": 7, "pr_number": 7'), "run/single/request-7", "single_run.yml"),
+            ("nonstandard", raw.replace(b'"pr_number": 7', b'"pr_number": NaN'), "run/single/request-7", "single_run.yml"),
+            ("overflow", raw.replace(b'"pr_number": 7', b'"pr_number": 1e999'), "run/single/request-7", "single_run.yml"),
+            ("boolean", json.dumps(dict(base, schema=True)).encode(), "run/single/request-7", "single_run.yml"),
+            ("extra_key", json.dumps(dict(base, extra=1)).encode(), "run/single/request-7", "single_run.yml"),
+            ("unknown", json.dumps(dict(base, execution=["unknown.py"])).encode(), "run/single/request-7", "single_run.yml"),
+            ("duplicate_execution", json.dumps(dict(base, execution=["pr_merge.py", "pr_merge.py"])).encode(), "run/single/request-7", "single_run.yml"),
+            ("reverse_order", json.dumps(dict(base, execution=["branch_delete.py", "pr_merge.py"])).encode(), "run/single/request-7", "single_run.yml"),
+            ("wrong_id", raw, "run/single/request-8", "single_run.yml"),
+            ("wrong_workflow", raw, "run/single/request-7", "serial_run.yml"),
+            ("invalid_sha", json.dumps(dict(base, base_sha="main")).encode(), "run/single/request-7", "single_run.yml"),
+            ("scalar_chain", json.dumps(dict(base, execution="pr_merge.py")).encode(), "run/single/request-7", "single_run.yml"),
+            ("scalar_parameters", json.dumps(dict(base, parameters=[])).encode(), "run/single/request-7", "single_run.yml"),
+            ("oversized", raw + b" " * 8192, "run/single/request-7", "single_run.yml"),
+        )
+
+        def check(ctx, payload, branch, workflow):
+            from work.libs.workflow import parse_push_request
+            validator = Mock()
+            self.assert_rejected(parse_push_request, payload, branch=branch, route="single",
+                                 workflow=workflow, routes=route_registry, validate_parameters=validator)
+            validator.assert_not_called()
+
+        self.run_cases(cases, check)
+
+    def test_push_request_reuses_operation_parameter_policy(self):
+        def check(ctx):
+            import json
+            from work.libs.github import parse_pr_parameters
+            from work.libs.workflow import parse_push_request
+
+            raw = json.dumps({"schema": 1, "request_id": "request-7", "base_sha": "b" * 40,
+                              "execution": ["pr_merge.py"], "parameters": {"pr_number": 7}}).encode()
+            validator = Mock(side_effect=lambda chain, params: parse_pr_parameters(params))
+            self.assert_rejected(parse_push_request, raw, branch="run/single/request-7",
+                                 route="single", workflow="single_run.yml", routes=route_registry,
+                                 validate_parameters=validator)
+            validator.assert_called_once()
+
+        self.run_contract(check=check)
+
+    def test_find_push_run_exact_and_absent(self):
+        cases = (("exact", True), ("absent", False))
+
+        def check(ctx, present):
+            from work.libs.github import PushRunKey, find_push_run
+
+            run = {"id": 123, "workflow_id": 9, "repository": {"id": 7, "full_name": REPO},
+                   "head_repository": {"id": 7, "full_name": REPO}, "head_sha": "a" * 40,
+                   "head_branch": "run/single/request-7", "event": "push", "run_attempt": 1,
+                   "path": ".github/workflows/single_run.yml", "status": "queued"}
+            listing = {"total_count": int(present), "workflow_runs": [run] if present else []}
+            api = Mock(side_effect=[listing, dict(run, status="completed", conclusion="success")]
+                       if present else [listing])
+            key = PushRunKey(REPO, 7, "single_run.yml", "run/single/request-7", "a" * 40)
+            found = find_push_run(api, key)
+            self.assertEqual(api.call_args_list[0].args,
+                ("GET", "repos/example/work/actions/workflows/single_run.yml/runs?branch=run%2Fsingle%2Frequest-7&head_sha=" + "a" * 40 + "&event=push&per_page=100&page=1"))
+            if present:
+                self.assertEqual(found, dict(run, status="completed", conclusion="success"))
+                self.assertEqual(api.call_args_list[1].args, ("GET", "repos/example/work/actions/runs/123"))
+            else:
+                self.assertIsNone(found)
+            self.assertEqual(api.call_count, 2 if present else 1)
+
+        self.run_cases(cases, check)
+
+    def test_find_push_run_rejects_ambiguous_or_mismatched_evidence(self):
+        cases = (
+            ("duplicate", "listing", "id", 124),
+            ("incomplete", "count", "total_count", 2),
+            ("truncated", "count", "total_count", 1001),
+            ("bool_count", "count", "total_count", True),
+            ("wrong_sha", "row", "head_sha", "b" * 40),
+            ("wrong_branch", "row", "head_branch", "run/single/other"),
+            ("wrong_path", "row", "path", ".github/workflows/serial_run.yml"),
+            ("wrong_event", "row", "event", "workflow_dispatch"),
+            ("wrong_attempt", "row", "run_attempt", 2),
+            ("bool_attempt", "row", "run_attempt", True),
+            ("wrong_repo", "row", "repository", {"id": 8, "full_name": REPO}),
+            ("fork", "row", "head_repository", {"id": 8, "full_name": "other/work"}),
+            ("invalid_id", "row", "id", True),
+            ("changed_id", "detail", "id", 124),
+            ("changed_workflow_id", "detail", "workflow_id", 10),
+            ("changed_attempt", "detail", "run_attempt", 2),
+        )
+
+        def check(ctx, target, field, value):
+            from work.libs.github import PushRunKey, find_push_run
+
+            run = {"id": 123, "workflow_id": 9, "repository": {"id": 7, "full_name": REPO},
+                   "head_repository": {"id": 7, "full_name": REPO}, "head_sha": "a" * 40,
+                   "head_branch": "run/single/request-7", "event": "push", "run_attempt": 1,
+                   "path": ".github/workflows/single_run.yml"}
+            listing = {"total_count": 1, "workflow_runs": [run]}
+            detail = dict(run)
+            if target == "listing":
+                listing = {"total_count": 2, "workflow_runs": [run, dict(run, **{field: value})]}
+            elif target == "count":
+                listing[field] = value
+            elif target == "row":
+                listing["workflow_runs"] = [dict(run, **{field: value})]
+            else:
+                detail[field] = value
+            api = Mock(side_effect=[listing, detail])
+            key = PushRunKey(REPO, 7, "single_run.yml", "run/single/request-7", "a" * 40)
+            self.assert_rejected(find_push_run, api, key)
+            self.assertEqual(api.call_count, 2 if target == "detail" else 1)
+
+        self.run_cases(cases, check)
+
+    def test_find_push_run_rejects_multiple_pages(self):
+        def check(ctx):
+            from work.libs.github import PushRunKey, find_push_run
+
+            run = {"workflow_id": 9, "repository": {"id": 7, "full_name": REPO},
+                   "head_repository": {"id": 7, "full_name": REPO}, "head_sha": "a" * 40,
+                   "head_branch": "run/single/request-7", "event": "push", "run_attempt": 1,
+                   "path": ".github/workflows/single_run.yml"}
+            api = Mock(side_effect=[
+                {"total_count": 101, "workflow_runs": [dict(run, id=i) for i in range(1, 101)]},
+                {"total_count": 101, "workflow_runs": [dict(run, id=101)]},
+            ])
+            key = PushRunKey(REPO, 7, "single_run.yml", "run/single/request-7", "a" * 40)
+            self.assert_rejected(find_push_run, api, key)
+            self.assertEqual(api.call_count, 2)
+            self.assertTrue(api.call_args_list[1].args[1].endswith("page=2"))
+
+        self.run_contract(check=check)

@@ -25,3 +25,30 @@ Test v1 supports a fresh owner-initiated push or workflow_dispatch on a personal
 The workflow logs caller repository/SHA, provider SHA, built wheel SHA256, installed package path and test outcome. It does not establish that the consumer has adequate tests or that write operations are authorized. All four existing mutation workflows remain local and unchanged. Before sharing those workflows, review repository-local policy ownership, authorization evidence, workflow identity, dispatch and serial/concurrency semantics. Never silently apply the provider's deletion policy to a consumer repository.
 
 External adoption requires the consuming repository's own Work/authority gates. In particular work-controller classifies both .github and tests as B-rank; an exact scoped owner approval is required before changing those files. Do not bypass this by using a temporary branch.
+
+
+## Push execution v1 primitives (development, #87)
+
+The additive library contract does not enable Push-based mutation workers. The existing
+Comment Trigger and Direct Dispatch contracts remain unchanged until functional migration.
+For an independently selected route, `work.libs.workflow.parse_push_request` accepts
+bounded UTF-8 JSON bytes with exactly schema (integer 1), request_id, base_sha,
+ordered execution array and parameters object. A trusted caller provides its expected
+branch (`run/<route>/<request_id>`), workflow, existing WorkflowRegistry and
+operation-specific parameter validator. The immutable result holds the normalized
+execution tuple and canonical parameter JSON. Unknown keys, duplicate JSON keys,
+unregistered routes and invalid parameters fail closed. The caller must obtain a
+regular request blob at the fixed path, verify reviewed base/commit/approval and
+persist identity; parsing is not authorization.
+
+`work.libs.github.PushRunKey` binds repository name/ID, workflow filename, branch
+and published head SHA. `find_push_run(api, key)` makes GET requests only:
+filter workflow runs by branch, head SHA and push event, validate response identity
+including head repository and attempt 1, reject ambiguous/incomplete listings,
+and re-fetch the unique exact run ID. None means no matching run in a consistent
+listing, not failure to execute. Transport exceptions and identity mismatch must
+not trigger another push. A caller persists intent and published SHA, polls within
+a bounded deadline or reconciles on its next invocation, and uses the exact run
+ID for jobs/logs and final outcome. Do not confuse submission with success.
+No automatic retry, branch publication, cleanup, locking, or privileged worker
+event adapter is included in these primitives; those are later integration work.
