@@ -1,0 +1,93 @@
+# FileRank: C
+name: Push Request Validation
+
+on:
+  workflow_run:
+    workflows: [Push single request, Push serial request]
+    types: [completed]
+    branches:
+      - 'run/single/**'
+      - 'run/serial/**'
+
+permissions: {}
+
+jobs:
+  validate:
+    if: ${{ github.event.workflow_run.conclusion == 'success' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && github.run_attempt == '1' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Validate request using the reviewed main libraries (no mutation)
+        env:
+          PYTHONPATH: ${{ github.workspace }}/src
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -P - <<'PY'
+          import base64
+          import json
+          import os
+          from pathlib import Path
+
+          from work.libs.github import CLIENT, PushRunKey, find_push_run, parse_pr_parameters
+          from work.libs.workflow import Context, parse_push_request
+          from work.app.commands.trigger import route_registry
+
+          ctx = Context().require_event("workflow_run", fresh=True)
+          event = ctx.read_event()
+          repo = event["repository"]
+          upstream = event["workflow_run"]
+          if (repo["full_name"] != ctx.repository
+                  or ctx.ref != "refs/heads/" + repo["default_branch"]
+                  or ctx.workflow_ref != ctx.repository + "/.github/workflows/push_request_validation.yml@" + ctx.ref
+                  or event["action"] != "completed"):
+              raise ValueError("Unexpected receiver context.")
+          branch = upstream["head_branch"]
+          parts = branch.split("/")
+          if len(parts) != 3 or parts[0] != "run" or parts[1] not in ("single", "serial"):
+              raise ValueError("Unexpected request branch.")
+          route = parts[1]
+          key = PushRunKey(ctx.repository, repo["id"], "push_" + route + "_request.yml", branch, upstream["head_sha"])
+          run = find_push_run(CLIENT.request, key)
+          if (run is None or run["id"] != upstream["id"]
+                  or run["workflow_id"] != upstream["workflow_id"]
+                  or run["status"] != "completed" or run["conclusion"] != "success"
+                  or run["actor"]["id"] != repo["owner"]["id"]):
+              raise ValueError("Unexpected upstream identity or result.")
+          root = "repos/" + ctx.repository
+          commit = CLIENT.request("GET", root + "/git/commits/" + key.head_sha)
+          main_sha = os.environ["GITHUB_SHA"]
+          if commit["sha"] != key.head_sha or [p["sha"] for p in commit["parents"]] != [main_sha]:
+              raise ValueError("Request must be a single commit on the receiver's main SHA.")
+          diff = CLIENT.request("GET", root + "/compare/" + main_sha + "..." + key.head_sha)
+          files = diff["files"]
+          if (diff["ahead_by"] != 1 or diff["behind_by"] != 0 or len(files) != 1
+                  or files[0]["filename"] != "request.json" or files[0]["status"] != "added"):
+              raise ValueError("Only a new request.json may be added.")
+          tree = CLIENT.request("GET", root + "/git/trees/" + commit["tree"]["sha"])
+          entry = [item for item in tree["tree"] if item["path"] == "request.json"]
+          if tree["truncated"] or len(entry) != 1 or entry[0]["type"] != "blob" or entry[0]["mode"] != "100644":
+              raise ValueError("Expected a regular request blob.")
+          blob = CLIENT.request("GET", root + "/git/blobs/" + entry[0]["sha"])
+          if blob["sha"] != entry[0]["sha"] or blob["encoding"] != "base64" or not 0 < blob["size"] <= 8192:
+              raise ValueError("Invalid request blob.")
+          raw = base64.b64decode(blob["content"].replace("\n", ""), validate=True)
+          if len(raw) != blob["size"]:
+              raise ValueError("Request size mismatch.")
+          request = parse_push_request(raw, branch=branch, route=route,
+              workflow=route + "_run.yml", routes=route_registry,
+              validate_parameters=lambda chain, parameters: parse_pr_parameters(parameters))
+          if request.base_sha != main_sha:
+              raise ValueError("Request base drift.")
+          ctx.report(json.dumps({"probe": "PUSH_WORKER_VALIDATION_PASS",
+              "request_id": request.request_id, "execution": request.execution,
+              "ingress_run_id": run["id"], "push_sha": key.head_sha,
+              "worker_run_id": ctx.run_id, "worker_sha": main_sha,
+              "mutation": False}, sort_keys=True))
+          PY
