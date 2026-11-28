@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "request_id": "apply-manual-87-actions-batch-success-001",
+  "base_sha": "9e4331c0bbd701f9e24a11ff621e8610f7479d1b",
+  "execution": [
+    "delete actions"
+  ],
+  "parameters": {
+    "runs": [
+      {
+        "run_id": 46172038727,
+        "expected_head_sha": "6f62a1eecfb93e7de0fa4d02341f68729516afb2",
+        "expected_run_attempt": 1
+      },
+      {
+        "run_id": 46172050936,
+        "expected_head_sha": "69242d2a353efce78b0e38b9b668101511ab2060",
+        "expected_run_attempt": 1
+      }
+    ]
+  }
+}
