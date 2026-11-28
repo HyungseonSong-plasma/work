@@ -1,0 +1,20 @@
+# FileRank: C
+name: Push single request
+
+on:
+  push:
+    branches:
+      - 'run/single/**'
+    paths:
+      - request.json
+
+permissions:
+  contents: read
+
+jobs:
+  receipt:
+    if: ${{ github.repository_id == '1473784826' && github.actor_id == '189476866' && github.run_attempt == '1' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - run: echo "Push request received; validation occurs on the default branch."
