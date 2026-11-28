@@ -356,27 +356,24 @@ class RoutingContract(TestSuite):
         self.run_contract(check=check)
 
     def test_push_request_rejects_invalid_inputs(self):
-        import json
-        base = {"schema": 1, "request_id": "request-7", "base_sha": "b" * 40,
-                "execution": ["pr_merge.py"], "parameters": {"pr_number": 7, "expected_head_sha": "a" * 40}}
-        raw = json.dumps(base).encode()
+        raw = b"{\"schema\":1,\"request_id\":\"request-7\",\"base_sha\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"execution\":[\"pr_merge.py\"],\"parameters\":{\"pr_number\":7,\"expected_head_sha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}"
         cases = (
             ("malformed", b"{", "run/single/request-7", "single_run.yml"),
             ("invalid_utf8", b"\xff", "run/single/request-7", "single_run.yml"),
-            ("duplicate_root", raw.replace(b'"schema": 1', b'"schema": 1, "schema": 1'), "run/single/request-7", "single_run.yml"),
-            ("duplicate_nested", raw.replace(b'"pr_number": 7', b'"pr_number": 7, "pr_number": 7'), "run/single/request-7", "single_run.yml"),
-            ("nonstandard", raw.replace(b'"pr_number": 7', b'"pr_number": NaN'), "run/single/request-7", "single_run.yml"),
-            ("overflow", raw.replace(b'"pr_number": 7', b'"pr_number": 1e999'), "run/single/request-7", "single_run.yml"),
-            ("boolean", json.dumps(dict(base, schema=True)).encode(), "run/single/request-7", "single_run.yml"),
-            ("extra_key", json.dumps(dict(base, extra=1)).encode(), "run/single/request-7", "single_run.yml"),
-            ("unknown", json.dumps(dict(base, execution=["unknown.py"])).encode(), "run/single/request-7", "single_run.yml"),
-            ("duplicate_execution", json.dumps(dict(base, execution=["pr_merge.py", "pr_merge.py"])).encode(), "run/single/request-7", "single_run.yml"),
-            ("reverse_order", json.dumps(dict(base, execution=["branch_delete.py", "pr_merge.py"])).encode(), "run/single/request-7", "single_run.yml"),
+            ("duplicate_root", b"{\"schema\":1,\"schema\":1,\"request_id\":\"request-7\",\"base_sha\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"execution\":[\"pr_merge.py\"],\"parameters\":{\"pr_number\":7,\"expected_head_sha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}", "run/single/request-7", "single_run.yml"),
+            ("duplicate_nested", b"{\"schema\":1,\"request_id\":\"request-7\",\"base_sha\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"execution\":[\"pr_merge.py\"],\"parameters\":{\"pr_number\":7,\"pr_number\":7,\"expected_head_sha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}", "run/single/request-7", "single_run.yml"),
+            ("nonstandard", b"{\"schema\":1,\"request_id\":\"request-7\",\"base_sha\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"execution\":[\"pr_merge.py\"],\"parameters\":{\"pr_number\":NaN,\"expected_head_sha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}", "run/single/request-7", "single_run.yml"),
+            ("overflow", b"{\"schema\":1,\"request_id\":\"request-7\",\"base_sha\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"execution\":[\"pr_merge.py\"],\"parameters\":{\"pr_number\":1e999,\"expected_head_sha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}", "run/single/request-7", "single_run.yml"),
+            ("boolean", b"{\"schema\":true,\"request_id\":\"request-7\",\"base_sha\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"execution\":[\"pr_merge.py\"],\"parameters\":{\"pr_number\":7,\"expected_head_sha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}", "run/single/request-7", "single_run.yml"),
+            ("extra_key", b"{\"schema\":1,\"request_id\":\"request-7\",\"base_sha\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"execution\":[\"pr_merge.py\"],\"parameters\":{\"pr_number\":7,\"expected_head_sha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"},\"extra\":1}", "run/single/request-7", "single_run.yml"),
+            ("unknown", b"{\"schema\":1,\"request_id\":\"request-7\",\"base_sha\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"execution\":[\"unknown.py\"],\"parameters\":{\"pr_number\":7,\"expected_head_sha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}", "run/single/request-7", "single_run.yml"),
+            ("duplicate_execution", b"{\"schema\":1,\"request_id\":\"request-7\",\"base_sha\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"execution\":[\"pr_merge.py\",\"pr_merge.py\"],\"parameters\":{\"pr_number\":7,\"expected_head_sha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}", "run/single/request-7", "single_run.yml"),
+            ("reverse_order", b"{\"schema\":1,\"request_id\":\"request-7\",\"base_sha\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"execution\":[\"branch_delete.py\",\"pr_merge.py\"],\"parameters\":{\"pr_number\":7,\"expected_head_sha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}", "run/single/request-7", "single_run.yml"),
             ("wrong_id", raw, "run/single/request-8", "single_run.yml"),
             ("wrong_workflow", raw, "run/single/request-7", "serial_run.yml"),
-            ("invalid_sha", json.dumps(dict(base, base_sha="main")).encode(), "run/single/request-7", "single_run.yml"),
-            ("scalar_chain", json.dumps(dict(base, execution="pr_merge.py")).encode(), "run/single/request-7", "single_run.yml"),
-            ("scalar_parameters", json.dumps(dict(base, parameters=[])).encode(), "run/single/request-7", "single_run.yml"),
+            ("invalid_sha", b"{\"schema\":1,\"request_id\":\"request-7\",\"base_sha\":\"main\",\"execution\":[\"pr_merge.py\"],\"parameters\":{\"pr_number\":7,\"expected_head_sha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}", "run/single/request-7", "single_run.yml"),
+            ("scalar_chain", b"{\"schema\":1,\"request_id\":\"request-7\",\"base_sha\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"execution\":\"pr_merge.py\",\"parameters\":{\"pr_number\":7,\"expected_head_sha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}", "run/single/request-7", "single_run.yml"),
+            ("scalar_parameters", b"{\"schema\":1,\"request_id\":\"request-7\",\"base_sha\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"execution\":[\"pr_merge.py\"],\"parameters\":[]}", "run/single/request-7", "single_run.yml"),
             ("oversized", raw + b" " * 8192, "run/single/request-7", "single_run.yml"),
         )
 
