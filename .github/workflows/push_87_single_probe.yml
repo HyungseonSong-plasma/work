@@ -1,0 +1,31 @@
+name: Push execution 87 single probe
+on:
+  push:
+    branches:
+      - 'test/push-execution-87/single-*'
+    paths:
+      - 'diagnostics/push-87/request.json'
+permissions:
+  contents: read
+jobs:
+  probe:
+    if: ${{ github.repository_id == '1473784826' && github.actor_id == '189476866' && github.ref == 'refs/heads/test/push-execution-87/single-001' && github.run_attempt == '1' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Validate inert request and report exact identity
+        run: |
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          data = json.loads(Path("diagnostics/push-87/request.json").read_text())
+          expected = {"schema": 1, "request_id": "87-single-001", "execution": "single", "parameters": {"marker": "PUSH_87_SINGLE"}}
+          if data != expected or type(data["schema"]) is not int:
+              raise SystemExit("Unexpected probe request")
+          receipt = {"probe": "PUSH_87_PASS", "workflow": "single", "request": data, "sha": os.environ["GITHUB_SHA"], "ref": os.environ["GITHUB_REF"], "event": os.environ["GITHUB_EVENT_NAME"], "run_id": os.environ["GITHUB_RUN_ID"], "attempt": os.environ["GITHUB_RUN_ATTEMPT"]}
+          print(json.dumps(receipt, sort_keys=True))
+          PY
