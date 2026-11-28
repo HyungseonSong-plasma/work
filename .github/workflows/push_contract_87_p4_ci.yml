@@ -13,13 +13,13 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 21d3dff1ea840920ae160867eb2f2a28b626239d
+          ref: 892c8b3006b6d44d42f1f599315c08a6d686e386
           persist-credentials: false
       - name: Verify exact candidate and run all registered tests
         run: |
-          test "$(git rev-parse HEAD)" = "21d3dff1ea840920ae160867eb2f2a28b626239d"
+          test "$(git rev-parse HEAD)" = "892c8b3006b6d44d42f1f599315c08a6d686e386"
           PYTHONPATH=src python3 -m work test
       - name: Existing independent semantic probe
         run: PYTHONPATH=src python3 tests/verification/semantic_probe.py
       - name: Report exact evidence
-        run: echo "P4_REGRESSION_PASS 21d3dff1ea840920ae160867eb2f2a28b626239d"
+        run: echo "P4_REGRESSION_PASS 892c8b3006b6d44d42f1f599315c08a6d686e386"
