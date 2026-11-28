@@ -1,0 +1,51 @@
+name: Controller frame 95 verification
+on:
+  push:
+    branches: [test/controller-frame-95-verification]
+    paths: [.github/workflows/controller_frame_95_verify.yml]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository_id == '1473784826' && github.actor_id == '189476866' && github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 9e4331c0bbd701f9e24a11ff621e8610f7479d1b
+          path: baseline
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 4b99efadfcd159501ea6d3b6805caf1273f1a6ff
+          path: candidate
+          persist-credentials: false
+      - name: Exact snapshot tests and differential verification
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 --version
+          python3 -B - "$GITHUB_WORKSPACE" <<'PY'
+          import sys, tempfile
+          from pathlib import Path
+          root = Path(sys.argv[1])
+          sys.path.insert(0, str(root / "baseline/tests/verification"))
+          import compare
+          baseline, candidate = root / "baseline", root / "candidate"
+          with tempfile.TemporaryDirectory() as tmp:
+              old = compare.observe("baseline", baseline, "9e4331c0bbd701f9e24a11ff621e8610f7479d1b", Path(tmp))
+              new = compare.observe("candidate", candidate, "4b99efadfcd159501ea6d3b6805caf1273f1a6ff", Path(tmp))
+          compare.compare_ids(old[0], new[0])
+          added = set(new[0]) - set(old[0])
+          assert len(added) == 7 and all(x.startswith("tests.suites.controller.ControllerContract.") for x in added), added
+          print("Controller tests:", sorted(added))
+          expected = dict(old[1])
+          key = "suite_registry:valid"
+          # Report exact observed differences before any classification.
+          changes = {k: (old[1][k], new[1].get(k)) for k in old[1] if old[1][k] != new[1].get(k)}
+          print("Raw differential changes:", changes)
+          compare.compare_semantic(old[2], new[2])
+          compare.compare_records(expected, new[1])
+          print("CONTROLLER_FRAME_95_VERIFIED")
+          PY
