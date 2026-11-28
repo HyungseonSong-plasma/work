@@ -3,16 +3,13 @@
 
 from functools import partial
 
-from work.config import load_registry
-from work.app.wiring import register, execution_ids, resolve_execution
+from work.app.wiring import register, route_registry, resolve_execution
 from work.libs.command import Command
 from work.libs.workflow import workflow_plan
 from work.github import trigger
-from work.libs.github import WorkflowRegistry
 
 
 # Trusted composition root: preserve eager route validation on CLI module loading.
-route_registry = WorkflowRegistry.from_entries(load_registry("workflows"), execution_ids())
 dispatch_request = partial(trigger.dispatch_request, routes=route_registry,
                            resolve=resolve_execution)
 

@@ -52,3 +52,25 @@ a bounded deadline or reconciles on its next invocation, and uses the exact run
 ID for jobs/logs and final outcome. Do not confuse submission with success.
 No automatic retry, branch publication, cleanup, locking, or privileged worker
 event adapter is included in these primitives; those are later integration work.
+
+
+### Push PR workers (incremental)
+
+The request-only ingress and default-branch receiver reuse the existing PR merge and
+branch deletion domain operations. Ordinary request IDs remain validation-only;
+an owner-reviewed interactive mutation must explicitly use `apply-manual-<unique-id>`.
+A scheduled mutation uses `apply-queue-<owner-queue-comment-id>` and the receiver
+re-fetches the exact unchanged /queue approval on the target PR and compares its chain
+and reviewed SHA. Queue approval comments are evidence, not execution triggers.
+Do not reuse a request ID, recreate an old branch, or use the manual route for
+scheduled queue work. Exactly-once and advanced replay isolation are not guaranteed.
+
+The receiver validates the exact upstream run and request on its default-branch SHA
+before either mutation job starts. Each stage independently revalidates the same
+immutable request and calls the existing PR action/report bindings. For a serial
+request Delete needs successful Merge; Single Delete requires Merge to be skipped.
+Existing target SHA, PR state, Git lease and branch-use checks remain unchanged.
+A successful deletion job can represent a safety skip; inspect the report and remote
+ref. Both the validation and mutation jobs log source/receiver Run IDs before later
+validation, including rejected requests. Existing manual dispatch and comment ingress
+remain until migration is verified. Actions deletion is not migrated by this increment.

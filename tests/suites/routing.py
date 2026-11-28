@@ -490,3 +490,92 @@ class RoutingContract(TestSuite):
             self.assertTrue(api.call_args_list[1].args[1].endswith("page=2"))
 
         self.run_contract(check=check)
+
+
+    def test_push_apply_authorization_preserves_queue_approval(self):
+        cases = (
+            ("probe", "87-probe", "valid", False),
+            ("manual", "apply-manual-reviewed", "valid", True),
+            ("queue", "apply-queue-12", "valid", True),
+            ("wrong_prefix", "apply-unknown", "valid", None),
+            ("queue_edited", "apply-queue-12", "edited", None),
+            ("queue_wrong_author", "apply-queue-12", "author", None),
+            ("queue_wrong_pr", "apply-queue-12", "pr", None),
+            ("queue_wrong_execution", "apply-queue-12", "execution", None),
+            ("queue_wrong_sha", "apply-queue-12", "sha", None),
+        )
+
+        def check(ctx, identifier, variant, expected):
+            import json
+            from work.github.push import authorize_apply
+            from work.libs.workflow import Context, PushRequest
+
+            request = PushRequest(identifier, "b" * 40, ("pr_merge.py",),
+                                  json.dumps({"pr_number": 7, "expected_head_sha": "a" * 40}),
+                                  "single_run.yml")
+            context = Context({"GITHUB_REPOSITORY": REPO})
+            repo = {"owner": {"id": 1}}
+            comment = {"id": 12, "user": {"id": 1}, "author_association": "OWNER",
+                       "created_at": "t", "updated_at": "t",
+                       "issue_url": "https://api.github.com/repos/example/work/issues/7",
+                       "body": "/queue " + json.dumps({"execution": "pr_merge.py",
+                                                        "expected_head_sha": "a" * 40})}
+            if variant == "edited":
+                comment["updated_at"] = "later"
+            elif variant == "author":
+                comment["user"]["id"] = 2
+            elif variant == "pr":
+                comment["issue_url"] = "https://api.github.com/repos/example/work/issues/8"
+            elif variant == "execution":
+                comment["body"] = comment["body"].replace("pr_merge.py", "branch_delete.py")
+            elif variant == "sha":
+                comment["body"] = comment["body"].replace("a" * 40, "b" * 40)
+            api = Mock(return_value=comment)
+            if expected is None:
+                self.assert_rejected(authorize_apply, context, repo, request, api)
+            else:
+                self.assertIs(authorize_apply(context, repo, request, api), expected)
+            if identifier.startswith("apply-queue-"):
+                api.assert_called_once_with("GET", "repos/example/work/issues/comments/12")
+            else:
+                api.assert_not_called()
+
+        self.run_cases(cases, check)
+
+    def test_push_stage_reuses_existing_actions_and_rejects_wrong_stage(self):
+        cases = (
+            ("merge", True, ("pr_merge.py",), "pr_merge.py", "merge"),
+            ("delete", True, ("branch_delete.py",), "branch_delete.py", "delete"),
+            ("serial_merge", True, ("pr_merge.py", "branch_delete.py"), "pr_merge.py", "merge"),
+            ("serial_delete", True, ("pr_merge.py", "branch_delete.py"), "branch_delete.py", "delete"),
+            ("probe", False, ("pr_merge.py",), "pr_merge.py", None),
+            ("wrong_stage", True, ("pr_merge.py",), "branch_delete.py", None),
+        )
+
+        def check(ctx, apply, chain, stage, expected):
+            import json
+            from work.app.commands import execute, merge, delete
+            from work.libs.workflow import PushRequest
+
+            request = PushRequest("apply-manual-test", "b" * 40, chain,
+                                  json.dumps({"pr_number": 7, "expected_head_sha": "a" * 40}),
+                                  "single_run.yml")
+            with patch("work.github.push.validate_request", return_value=(request, apply)) as validate, \
+                    patch.object(merge, "action", return_value="merged") as merge_action, \
+                    patch.object(merge, "report") as merge_report, \
+                    patch.object(delete, "branch_action", return_value="deleted") as delete_action, \
+                    patch.object(delete, "branch_report") as delete_report:
+                if expected is None:
+                    self.assert_rejected(execute.run_push_stage, stage)
+                else:
+                    execute.run_push_stage(stage)
+                    action = merge_action if expected == "merge" else delete_action
+                    self.assertEqual(action.call_args.args[0].number, "7")
+                    self.assertEqual(action.call_args.args[0].sha, "a" * 40)
+                validate.assert_called_once()
+                self.assertEqual(merge_action.call_count, int(expected == "merge"))
+                self.assertEqual(merge_report.call_count, int(expected == "merge"))
+                self.assertEqual(delete_action.call_count, int(expected == "delete"))
+                self.assertEqual(delete_report.call_count, int(expected == "delete"))
+
+        self.run_cases(cases, check)
