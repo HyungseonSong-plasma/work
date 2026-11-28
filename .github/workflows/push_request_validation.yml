@@ -3,11 +3,12 @@ name: Push Request Validation
 
 on:
   workflow_run:
-    workflows: [Push single request, Push serial request]
+    workflows: [Push single request, Push serial request, Push actions delete request]
     types: [completed]
     branches:
       - 'run/single/**'
       - 'run/serial/**'
+      - 'run/actions-delete/**'
 
 permissions: {}
 
@@ -17,12 +18,14 @@ jobs:
     outputs:
       merge: ${{ steps.request.outputs.merge }}
       delete: ${{ steps.request.outputs.delete }}
+      actions_delete: ${{ steps.request.outputs.actions_delete }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
       actions: read
       issues: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -76,3 +79,27 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}/src
           GH_TOKEN: ${{ github.token }}
         run: python3 -P -c 'from work.app.commands.execute import run_push_stage; run_push_stage("branch_delete.py")'
+
+  actions_delete:
+    needs: validate
+    if: ${{ needs.validate.result == 'success' && needs.validate.outputs.actions_delete == 'true' && github.run_attempt == '1' }}
+    concurrency:
+      group: actions-delete-${{ github.repository_id }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+      issues: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Delete exactly reviewed Actions runs
+        env:
+          PYTHONPATH: ${{ github.workspace }}/src
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -P -c 'from work.app.commands.execute import run_push_stage; run_push_stage("delete actions")'

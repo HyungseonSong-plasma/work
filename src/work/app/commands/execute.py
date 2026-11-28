@@ -76,6 +76,7 @@ def validate_push():
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
         output.write("merge=" + str(apply and "pr_merge.py" in request.execution).lower() + "\n")
         output.write("delete=" + str(apply and "branch_delete.py" in request.execution).lower() + "\n")
+        output.write("actions_delete=" + str(apply and request.execution == ("delete actions",)).lower() + "\n")
 
 
 def run_push_stage(stage):
@@ -89,6 +90,11 @@ def run_push_stage(stage):
     request, apply = validate_request(ctx, route_registry)
     if not apply or stage not in request.execution:
         raise ValueError("Stage was not explicitly requested.")
+    if stage == "delete actions":
+        from work.github.push import actions_push_inputs
+        _, ctx.targets, _ = actions_push_inputs(request.parameters)
+        delete.actions_action(ctx, None)
+        return
     ctx.number, ctx.sha = parse_pr_parameters(request.parameters)
     if stage == "pr_merge.py":
         merge.report(ctx, merge.action(ctx, None))
