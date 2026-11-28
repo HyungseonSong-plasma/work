@@ -47,6 +47,8 @@ Only the explicitly requested operations run; ordinary PR merges do not automati
 
 ### Chat and scheduled execution
 
+The experimental Push request path is documented in [Push PR workers](docs/workflow-contract.md#push-pr-workers-incremental). Explicit apply requests use a request-only branch and the default-branch receiver; ordinary validation requests do not mutate the repository. The existing comment path remains available during migration.
+
 An owner-authored top-level comment on the target PR can request execution without opening the Actions UI. Only Trigger subscribes to PR comments. It validates the owner and the full registered execution list, then submits exactly one workflow_dispatch request to Single Run or Serial Run. The execution workflows no longer subscribe to comments. Trigger reports submission, not execution success; the target run has the source comment ID in its run name. The target workflow independently validates the full chain and expected execution count:
 
 ```text
