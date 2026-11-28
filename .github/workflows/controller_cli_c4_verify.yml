@@ -42,6 +42,27 @@ jobs:
           changes = {k: (old[1][k], new[1].get(k)) for k in old[1] if old[1][k] != new[1].get(k)}
           print("Raw differential changes:", changes)
           compare.compare_semantic(old[2], new[2])
-          compare.compare_records(old[1], new[1])
+          from copy import deepcopy
+          expected = deepcopy(old[1])
+          keys = {"cli:help:", "cli:invalid:", "cli:invalid:unknown", "command_registry:valid"}
+          assert set(changes) == keys, changes.keys()
+          for key in ("cli:help:", "cli:invalid:", "cli:invalid:unknown"):
+              field = "stdout" if key == "cli:help:" else "stderr"
+              text = expected[key][field]
+              assert "{trigger,execute,test,delete,merge}" in text
+              text = text.replace("{trigger,execute,test,delete,merge}", "{trigger,execute,test,delete,merge,controller}")
+              if key == "cli:help:":
+                  line = "    merge               Merge one reviewed pull request\n"
+                  assert text.count(line) == 1
+                  text = text.replace(line, line + "    controller          Initialize, inspect or advance a pinned controller\n                        plan\n")
+              if key == "cli:invalid:unknown":
+                  assert "(choose from trigger, execute, test, delete, merge)" in text
+                  text = text.replace("(choose from trigger, execute, test, delete, merge)", "(choose from trigger, execute, test, delete, merge, controller)")
+              expected[key][field] = text
+          row = expected["command_registry:valid"]
+          assert row == {"stderr":"","stdout":"","trace":[],"value":["trigger","execute","test","delete","merge","sample"]}
+          row["value"].insert(-1, "controller")
+          compare.compare_records(expected, new[1])
+          print("Exactly four intentional CLI registration deltas; 1693 unchanged")
           print("CONTROLLER_CLI_C4_VERIFIED")
           PY
