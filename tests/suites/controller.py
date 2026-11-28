@@ -594,3 +594,153 @@ class ControllerContract(TestSuite):
             self.assert_rejected(replace(adapter, api=bad_listing).verify, pending)
 
         self.run_cases(cases, check)
+
+    def test_controller_cli_registration_and_status(self):
+        def check(ctx):
+            import os
+            from unittest.mock import patch
+            from work.app import cli
+            from work.app.wiring import workflow_commands
+            from work.app.commands import controller
+            self.assertNotIn("controller", workflow_commands())
+            for operation in ("init", "status", "step"):
+                for phase, expected in (("ready", 0), ("waiting", 0), ("blocked", 1)):
+                    with patch.dict(os.environ, {"GITHUB_API_URL": "https://api.github.com"}), \
+                            patch.object(controller, "ControllerSession") as session, patch("builtins.print"):
+                        session.return_value.run.return_value = {"phase": phase}
+                        self.assertEqual(cli.main(["controller", operation, "--plan", "p.json", "--sha256", "a"*64]), expected)
+                        session.assert_called_once_with("p.json", "a"*64, controller.route_registry)
+                        session.return_value.run.assert_called_once_with(operation)
+
+        self.run_contract(check=check)
+
+    def test_controller_plan_digest_and_owner_gate(self):
+        def check(ctx):
+            from hashlib import sha256
+            import json
+            from pathlib import Path
+            from tempfile import TemporaryDirectory
+            from work.github.controller_plan import ControllerSession
+            from work.libs.github import WorkflowRegistry
+            remote = StateRemote()
+            repo = {"full_name": "owner/repo", "id": 42, "default_branch": "main", "owner": {"id": 7}}
+            calls = []
+            def api(method, endpoint, payload=None):
+                calls.append((method, endpoint))
+                if endpoint == "repos/owner/repo":
+                    return repo
+                if endpoint == "user":
+                    return {"id": 8, "type": "User"}
+                # StateRemote fixture has a fixed plan ref; translate its response.
+                result = remote(method, endpoint, payload)
+                if "ref" in result:
+                    return dict(result, ref="refs/heads/controller-state/"+digest)
+                return result
+            routes = WorkflowRegistry()
+            routes.register(("pr_merge.py",), "single_run.yml")
+            request = {"schema": 1, "request_id": "probe-c4", "base_sha": "a"*40,
+                       "execution": ["pr_merge.py"], "parameters": {"pr_number": 8, "expected_head_sha": "c"*40}}
+            plan = {"schema": 1, "repository": "owner/repo", "repository_id": 42, "default_branch": "main",
+                    "tasks": [{"name": "first", "route": "single", "request": request}]}
+            raw = json.dumps(plan).encode()
+            digest = sha256(raw).hexdigest()
+            with TemporaryDirectory() as folder:
+                path = Path(folder)/"plan.json"
+                path.write_bytes(raw)
+                self.assert_rejected(ControllerSession, path, "0"*64, routes, api=api)
+                self.assertEqual(calls, [])
+                session = ControllerSession(path, digest, routes, api=api)
+                self.assertEqual(session.run("init")["plan_id"], digest)
+                original = remote.ref
+                self.assertEqual(session.run("status")["current"], "first")
+                self.assert_rejected(session.run, "step")
+                self.assertEqual(remote.ref, original)
+                path.write_bytes(raw + b" ")
+                self.assert_rejected(ControllerSession, path, digest, routes, api=api)
+                plan["tasks"].append(plan["tasks"][0])
+                duplicate = json.dumps(plan).encode()
+                path.write_bytes(duplicate)
+                self.assert_rejected(ControllerSession, path, sha256(duplicate).hexdigest(), routes, api=api)
+
+        self.run_contract(check=check)
+
+    def test_controller_effect_pr_merge_and_branch(self):
+        def check(ctx):
+            from urllib.error import HTTPError
+            from work.github.controller_plan import EffectVerifier
+            from work.libs.workflow import PushRequest
+            import json
+            repo = {"id": 42, "full_name": "owner/repo"}
+            pr = {"number": 8, "state": "closed", "merged": True, "merge_commit_sha": "d"*40,
+                  "base": {"repo": repo, "ref": "main"}, "head": {"repo": repo, "ref": "feature/x", "sha": "c"*40}}
+            jobs = [{"id": i+30, "run_id": 12, "name": name, "status": "completed", "conclusion": "success"}
+                    for i, name in enumerate(("validate", "merge", "delete", "actions_delete"))]
+            logs = {31: "2026-11-28T12:00:00Z Merged PR #8: "+"d"*40,
+                    32: "2026-11-28T12:00:00Z Deleted merged PR head: feature/x"}
+            present = []
+            def api(method, endpoint, payload=None):
+                self.assertEqual(method, "GET")
+                if endpoint.endswith("/pulls/8"):
+                    return pr
+                if endpoint.endswith("/jobs?per_page=100"):
+                    return {"total_count": 4, "jobs": jobs}
+                if present:
+                    return {}
+                raise HTTPError(endpoint, 404, "missing", {}, None)
+            verifier = EffectVerifier("owner/repo", 42, "main", api, lambda job: logs[job])
+            req = PushRequest("apply-queue-1", "a"*40, ("pr_merge.py","branch_delete.py"),
+                              json.dumps({"pr_number": 8, "expected_head_sha": "c"*40}), "serial_run.yml")
+            self.assertEqual(verifier(req, 12).status, "complete")
+            present.append(True)
+            self.assertEqual(verifier(req, 12).status, "blocked")
+            present.clear()
+            logs[32] = "2026-11-28T12:00:00Z Skip: branch already absent."
+            self.assertEqual(verifier(req, 12).status, "blocked")
+            pr["head"]["sha"] = "e"*40
+            self.assertEqual(verifier(req, 12).status, "blocked")
+
+        self.run_contract(check=check)
+
+    def test_controller_effect_actions_exact_output(self):
+        def check(ctx):
+            from urllib.error import HTTPError
+            from work.github.controller_plan import EffectVerifier
+            from work.libs.workflow import PushRequest
+            import json
+            jobs = [{"id": i+30, "run_id": 12, "name": name, "status": "completed", "conclusion": "success"}
+                    for i, name in enumerate(("validate", "merge", "delete", "actions_delete"))]
+            logs = ["2026-11-28T12:00:00Z Deleted Actions run: 8"]
+            def api(method, endpoint, payload=None):
+                self.assertEqual(method, "GET")
+                if endpoint.endswith("/jobs?per_page=100"):
+                    return {"total_count": 4, "jobs": jobs}
+                self.assertTrue(endpoint.endswith("/actions/runs/8"))
+                raise HTTPError(endpoint, 404, "missing", {}, None)
+            verifier = EffectVerifier("owner/repo", 42, "main", api, lambda job: logs[0])
+            req = PushRequest("apply-queue-1", "a"*40, ("delete actions",),
+                              json.dumps({"run_id":8,"expected_head_sha":"c"*40,"expected_run_attempt":1,"source_pr":9}),
+                              "actions_delete.yml")
+            self.assertEqual(verifier(req, 12).status, "complete")
+            logs[0] = "2026-11-28T12:00:00Z echo Deleted Actions run: 8"
+            self.assertEqual(verifier(req, 12).status, "blocked")
+
+        self.run_contract(check=check)
+
+    def test_controller_log_redirect_drops_authentication(self):
+        def check(ctx):
+            import io
+            import os
+            from urllib.error import HTTPError
+            from unittest.mock import patch
+            from work.github.controller_plan import read_job_log
+            first, second = Mock(), Mock()
+            first.open.side_effect = HTTPError("https://api.github.com", 302, "redirect",
+                                               {"Location":"https://logs.example.test/signed"}, io.BytesIO())
+            second.open.return_value = io.BytesIO(b"job log")
+            with patch.dict(os.environ, {"GH_TOKEN":"fixture"}), \
+                    patch("work.github.controller_plan.build_opener", side_effect=[first, second]):
+                self.assertEqual(read_job_log("owner/repo", 8), "job log")
+            self.assertEqual(first.open.call_args.args[0].get_header("Authorization"), "Bearer fixture")
+            self.assertIsNone(second.open.call_args.args[0].get_header("Authorization"))
+
+        self.run_contract(check=check)
