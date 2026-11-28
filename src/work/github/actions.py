@@ -158,24 +158,30 @@ class ActionsContext(Context):
 
     def _validate_source(self, api, repository, repo, request_id, source_pr, inputs):
         """Re-fetch the exact source PR/comment and compare approved wire inputs."""
-        root = f"repos/{repository}"
-        comment_id = int(request_id.split("-", 1)[1])
-        comment = api("GET", f"{root}/issues/comments/{comment_id}")
-        pr = api("GET", f"{root}/pulls/{source_pr}")
-        api_url = self.env.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
-        if not (
-            comment["id"] == comment_id
-            and comment["user"]["id"] == repo["owner"]["id"]
-            and comment["author_association"] == "OWNER"
-            and is_unchanged_comment(comment)
-            and comment["issue_url"] == f"{api_url}/{root}/issues/{source_pr}"
-            and pr["number"] == int(source_pr)
-            and pr["base"]["repo"]["full_name"] == repository
-        ):
-            raise ValueError("Source comment is not an unchanged owner PR request.")
-        request = parse_execute_comment(comment["body"])
-        if actions_request(request) != inputs:
-            raise ValueError("Source approval does not match dispatch inputs.")
+        validate_actions_source(api, repository, repo, request_id, source_pr, inputs,
+                                api_url=self.env.get("GITHUB_API_URL", "https://api.github.com").rstrip("/"))
+
+
+def validate_actions_source(api, repository, repo, request_id, source_pr, inputs, *,
+                            api_url, parse=parse_execute_comment):
+    """Share the exact PR/comment approval check across worker events."""
+    root = f"repos/{repository}"
+    comment_id = int(request_id.split("-", 1)[1])
+    comment = api("GET", f"{root}/issues/comments/{comment_id}")
+    pr = api("GET", f"{root}/pulls/{source_pr}")
+    if not (
+        comment["id"] == comment_id
+        and comment["user"]["id"] == repo["owner"]["id"]
+        and comment["author_association"] == "OWNER"
+        and is_unchanged_comment(comment)
+        and comment["issue_url"] == f"{api_url}/{root}/issues/{source_pr}"
+        and pr["number"] == int(source_pr)
+        and pr["base"]["repo"]["full_name"] == repository
+    ):
+        raise ValueError("Source comment is not an unchanged owner PR request.")
+    request = parse(comment["body"])
+    if actions_request(request) != inputs:
+        raise ValueError("Source approval does not match dispatch inputs.")
 
 
 # Mutation: preflight the batch, then freshly review each target.

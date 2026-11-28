@@ -75,3 +75,17 @@ A successful deletion job can represent a safety skip; inspect the report and re
 ref. Both the validation and mutation jobs log source/receiver Run IDs before later
 validation, including rejected requests. Existing manual dispatch and comment ingress
 remain until migration is verified. Actions deletion is not migrated by this increment.
+
+
+### Push Actions deletion (incremental)
+
+Use `run/actions-delete/<request_id>` and `execution: ["delete actions"]`.
+The parameters object contains the existing exact single-run fields or a `runs`
+array; do not combine them. Manual owner apply IDs require no source PR.
+A scheduled apply-queue ID additionally supplies `source_pr` and re-fetches the
+exact unchanged owner /queue comment on that PR; the approved single/batch wire
+input must match before normalizing. The common receiver performs read-only
+validation, then a dedicated actions:write job revalidates and calls the existing
+batch worker, with the existing concurrency group and retention/target checks.
+Neither the ingress run nor the current worker run may be targeted. Probe IDs
+remain non-mutating. Existing Actions dispatch and Comment Trigger remain.

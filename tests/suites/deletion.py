@@ -861,3 +861,76 @@ class DeletionContract(TestSuite):
             ctx.remove.assert_not_called()
 
         self.run_cases(cases, check)
+
+
+    def test_push_actions_wire_and_approval(self):
+        cases = (
+            ("manual_single", "apply-manual-test", "single", "valid", True),
+            ("manual_batch", "apply-manual-test", "batch", "valid", True),
+            ("queue_single", "apply-queue-12", "single", "valid", True),
+            ("queue_batch", "apply-queue-12", "batch", "valid", True),
+            ("queue_changed", "apply-queue-12", "batch", "edited", None),
+            ("queue_mismatch", "apply-queue-12", "batch", "mismatch", None),
+            ("queue_wrong_pr", "apply-queue-12", "single", "pr", None),
+            ("queue_missing_source", "apply-queue-12", "single", "missing", None),
+            ("mixed", "apply-manual-test", "mixed", "valid", None),
+            ("manual_source", "apply-manual-test", "single", "source", None),
+        )
+
+        def check(ctx, identifier, mode, variant, expected):
+            from work.github.push import actions_push_inputs, authorize_apply
+            from work.libs.workflow import Context, PushRequest
+
+            target = {"run_id": 12, "expected_head_sha": "a" * 40, "expected_run_attempt": 1}
+            parameters = dict(target) if mode != "batch" else {"runs": [target]}
+            if mode == "mixed":
+                parameters["runs"] = [target]
+            wire = dict(parameters, execution="delete actions")
+            if (identifier.startswith("apply-queue-") and variant != "missing") or variant == "source":
+                parameters["source_pr"] = 7
+            request = PushRequest(identifier, "b" * 40, ("delete actions",),
+                                  json.dumps(parameters), "actions_delete.yml")
+            context = Context({"GITHUB_REPOSITORY": REPO, "GITHUB_API_URL": "https://api.github.com"})
+            repo = {"owner": {"id": 1}}
+            comment = {"id": 12, "user": {"id": 1}, "author_association": "OWNER",
+                       "created_at": "t", "updated_at": "t",
+                       "issue_url": "https://api.github.com/repos/example/work/issues/7",
+                       "body": "/queue " + json.dumps(wire)}
+            pr = {"number": 7, "base": {"repo": {"full_name": REPO}}}
+            if variant == "edited":
+                comment["updated_at"] = "later"
+            elif variant == "mismatch":
+                comment["body"] = comment["body"].replace('"run_id": 12', '"run_id": 13')
+            elif variant == "pr":
+                pr["number"] = 8
+            api = Mock(side_effect=[comment, pr])
+            if expected is None:
+                self.assert_rejected(authorize_apply, context, repo, request, api)
+            else:
+                self.assertIs(authorize_apply(context, repo, request, api), expected)
+                self.assertEqual(actions_push_inputs(request.parameters)[1], [target])
+            if identifier.startswith("apply-queue-") and variant != "missing":
+                self.assertEqual(api.call_args_list, [
+                    call("GET", f"repos/{REPO}/issues/comments/12"),
+                    call("GET", f"repos/{REPO}/pulls/7")])
+            else:
+                api.assert_not_called()
+
+        self.run_cases(cases, check)
+
+    def test_push_actions_stage_reuses_batch_worker(self):
+        def check(ctx):
+            from work.app.commands import execute, delete
+            from work.libs.workflow import PushRequest
+
+            target = {"run_id": 12, "expected_head_sha": "a" * 40, "expected_run_attempt": 1}
+            request = PushRequest("apply-manual-test", "b" * 40, ("delete actions",),
+                                  json.dumps({"runs": [target]}), "actions_delete.yml")
+            with patch("work.github.push.validate_request", return_value=(request, True)) as validate, \
+                    patch.object(delete, "actions_action") as action:
+                execute.run_push_stage("delete actions")
+                validate.assert_called_once()
+                action.assert_called_once()
+                self.assertEqual(action.call_args.args[0].targets, [target])
+
+        self.run_contract(check=check)
