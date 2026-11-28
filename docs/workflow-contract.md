@@ -29,8 +29,9 @@ External adoption requires the consuming repository's own Work/authority gates. 
 
 ## Push execution v1 primitives (development, #87)
 
-The additive library contract does not enable Push-based mutation workers. The existing
-Comment Trigger and Direct Dispatch contracts remain unchanged until functional migration.
+The library primitives are independently read-only. The Push PR worker adapter uses them
+for explicitly requested merge and branch deletion; Comment Trigger and Direct Dispatch
+remain available during functional migration.
 For an independently selected route, `work.libs.workflow.parse_push_request` accepts
 bounded UTF-8 JSON bytes with exactly schema (integer 1), request_id, base_sha,
 ordered execution array and parameters object. A trusted caller provides its expected
