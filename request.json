@@ -1,0 +1,1 @@
+{"schema":1,"request_id":"apply-manual-pr98-b79ba12c","base_sha":"c295ff8295f6af703b48a5525f3175d978927335","execution":["pr_merge.py","branch_delete.py"],"parameters":{"pr_number":98,"expected_head_sha":"b79ba12ca1874d18e968c9f03493b64c61b43332"}}
