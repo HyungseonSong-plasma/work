@@ -1,0 +1,14 @@
+name: Disposable deletion test 87 batch-b
+on:
+  push:
+    branches: [test/push-delete-87-disposable-batch-b]
+    paths: [.github/workflows/push_delete_87_disposable.yml]
+permissions:
+  contents: read
+jobs:
+  fixture:
+    if: ${{ github.repository_id == '1473784826' && github.actor_id == '189476866' && github.run_attempt == '1' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: echo "DISPOSABLE_87_DELETE_FIXTURE_batch-b"
