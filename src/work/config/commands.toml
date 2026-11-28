@@ -1,2 +1,2 @@
 # FileRank: C
-commands = ["trigger", "execute", "test", "delete", "merge"]
+commands = ["trigger", "execute", "test", "delete", "merge", "controller"]
