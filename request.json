@@ -1,0 +1,12 @@
+{
+  "schema": 1,
+  "request_id": "apply-manual-87-single-delete-001",
+  "base_sha": "cc97e66904398dd33076fda94ac5d3b557c27acb",
+  "execution": [
+    "branch_delete.py"
+  ],
+  "parameters": {
+    "pr_number": 91,
+    "expected_head_sha": "1e6c1a73f84bf1e9e16af5b8b878c10a3204ca95"
+  }
+}
