@@ -1,0 +1,28 @@
+name: Push PR worker candidate regression
+on:
+  push:
+    branches: [test/push-pr-workers-87-ci]
+    paths: [.github/workflows/push_pr_workers_87_ci.yml]
+permissions:
+  contents: read
+jobs:
+  regression:
+    if: ${{ github.repository_id == '1473784826' && github.actor_id == '189476866' && github.run_attempt == '1' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 5ccb477c22a14dfa48dd0f185dd954c931bf7777
+          persist-credentials: false
+      - name: Verify candidate and run full test suite
+        run: |
+          test "$(git rev-parse HEAD)" = "5ccb477c22a14dfa48dd0f185dd954c931bf7777"
+          PYTHONPATH=src python3 -m work test
+      - name: Strict snapshot comparison
+        run: |
+          git fetch --no-tags --depth=1 origin 5cce6b643a57fb1fdd1a941b7773bb9f98925516
+          git worktree add --detach "$RUNNER_TEMP/work-baseline" 5cce6b643a57fb1fdd1a941b7773bb9f98925516
+          python3 tests/verification/compare.py --baseline "$RUNNER_TEMP/work-baseline" --baseline-sha 5cce6b643a57fb1fdd1a941b7773bb9f98925516 --candidate "$GITHUB_WORKSPACE" --candidate-sha 5ccb477c22a14dfa48dd0f185dd954c931bf7777
+      - name: Candidate evidence
+        run: echo "P4_PR_WORKERS_PASS 5ccb477c22a14dfa48dd0f185dd954c931bf7777"
