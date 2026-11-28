@@ -74,7 +74,7 @@ Existing target SHA, PR state, Git lease and branch-use checks remain unchanged.
 A successful deletion job can represent a safety skip; inspect the report and remote
 ref. Both the validation and mutation jobs log source/receiver Run IDs before later
 validation, including rejected requests. Existing manual dispatch and comment ingress
-remain until migration is verified. Actions deletion is not migrated by this increment.
+remain until migration is verified. Actions deletion uses the separate route described below.
 
 
 ### Push Actions deletion (incremental)
