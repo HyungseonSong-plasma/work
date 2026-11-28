@@ -46,6 +46,13 @@ jobs:
           changes = {k: (old[1][k], new[1].get(k)) for k in old[1] if old[1][k] != new[1].get(k)}
           print("Raw differential changes:", changes)
           compare.compare_semantic(old[2], new[2])
+          assert set(changes) == {key}, changes
+          from copy import deepcopy
+          expected[key] = deepcopy(old[1][key])
+          assert expected[key] == {"stderr": "", "stdout": "", "trace": [], "value": ["cli", "execution", "routing", "configuration", "deletion", "registry", "sample"]}
+          expected[key]["value"].insert(-1, "controller")
+          assert new[1][key] == expected[key]
           compare.compare_records(expected, new[1])
+          print("Exactly one intentional delta: controller suite registration; 1696 unchanged")
           print("CONTROLLER_FRAME_95_VERIFIED")
           PY
