@@ -1,0 +1,25 @@
+name: Work 87 P4 candidate regression
+on:
+  push:
+    branches: [test/push-contract-87-p4-ci]
+    paths: [.github/workflows/push_contract_87_p4_ci.yml]
+permissions:
+  contents: read
+jobs:
+  regression:
+    if: ${{ github.repository_id == '1473784826' && github.actor_id == '189476866' && github.ref == 'refs/heads/test/push-contract-87-p4-ci' && github.run_attempt == '1' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 21d3dff1ea840920ae160867eb2f2a28b626239d
+          persist-credentials: false
+      - name: Verify exact candidate and run all registered tests
+        run: |
+          test "$(git rev-parse HEAD)" = "21d3dff1ea840920ae160867eb2f2a28b626239d"
+          PYTHONPATH=src python3 -m work test
+      - name: Existing independent semantic probe
+        run: PYTHONPATH=src python3 tests/verification/semantic_probe.py
+      - name: Report exact evidence
+        run: echo "P4_REGRESSION_PASS 21d3dff1ea840920ae160867eb2f2a28b626239d"
