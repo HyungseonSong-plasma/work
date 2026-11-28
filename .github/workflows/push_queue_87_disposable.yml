@@ -1,0 +1,14 @@
+name: Disposable scheduled deletion fixture 87
+on:
+  push:
+    branches: [test/push-queue-87-disposable]
+    paths: [.github/workflows/push_queue_87_disposable.yml]
+permissions:
+  contents: read
+jobs:
+  fixture:
+    if: ${{ github.repository_id == '1473784826' && github.actor_id == '189476866' && github.run_attempt == '1' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: echo DISPOSABLE_QUEUE_87_DELETE_FIXTURE
