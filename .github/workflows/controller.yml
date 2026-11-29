@@ -186,3 +186,84 @@ jobs:
               absent()
               print("C5_B2_RESTORE_VERIFIED",json.dumps({"state":expected,"state_sha":ref(),"step_exit":step.returncode,"owner_gate":expected_error,"request_absent":True},sort_keys=True))
           PY
+
+  prepare_external_probe:
+    # Test harness only: fixed non-apply plan, no publication capability.
+    if: ${{ github.repository_id == '1473784826' && github.actor_id == '189476866' && github.run_attempt == '1' && github.event.head_commit.message == 'C5-C prepare fixed external validation-only probe' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 58c70e0dc6def37bf0a18d11d482e45fed268da7
+          persist-credentials: false
+      - name: Persist intent for one fixed external probe
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHONPATH: ${{ github.workspace }}/src
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "58c70e0dc6def37bf0a18d11d482e45fed268da7"
+          test "$(git rev-parse HEAD^{tree})" = "642717c5cfb2be8f14526a4adc86f9875caee0c3"
+          python3 -B -P - <<'PY'
+          import hashlib, json, os, tempfile
+          from dataclasses import replace
+          from pathlib import Path
+          from urllib.error import HTTPError
+          from work.app.wiring import route_registry
+          from work.github.controller_plan import ControllerSession
+          from work.libs.github import CLIENT
+          root = "repos/HyungseonSong-plasma/work/git/"
+          digest = "cecdfb9a3571968e573dd5e4fcddf654f25f821addd80f56e2639962227e0401"
+          raw = "{\"schema\":1,\"repository\":\"HyungseonSong-plasma/work\",\"repository_id\":1473784826,\"default_branch\":\"main\",\"tasks\":[{\"name\":\"c5-b2-probe\",\"route\":\"single\",\"request\":{\"schema\":1,\"request_id\":\"probe-c5-b2-pr99-01\",\"base_sha\":\"58c70e0dc6def37bf0a18d11d482e45fed268da7\",\"execution\":[\"pr_merge.py\"],\"parameters\":{\"pr_number\":99,\"expected_head_sha\":\"c06e6f9071079bdf3bb062a8e012dead9d6fccb3\"}}}]}\n".encode()
+          assert hashlib.sha256(raw).hexdigest() == digest
+          assert os.environ["GITHUB_API_URL"] == "https://api.github.com"
+          request = json.loads(raw)["tasks"][0]["request"]
+          assert request["request_id"] == "probe-c5-b2-pr99-01" and request["request_id"].startswith("probe-")
+          state_ref = "refs/heads/controller-state/"+digest
+          request_branch = "run/single/probe-c5-b2-pr99-01"
+          def ref(branch):
+              return CLIENT.request("GET",root+"ref/heads/"+branch)["object"]["sha"]
+          def absent():
+              try:
+                  ref(request_branch)
+              except HTTPError as error:
+                  assert error.code == 404
+              else:
+                  raise ValueError("Request already exists.")
+          assert ref("main") == "58c70e0dc6def37bf0a18d11d482e45fed268da7"
+          assert ref("controller-state/"+digest) == "3d04f935c926b03a357c91dad4b34ee13642dfb3"
+          absent()
+          writes = []
+          def api(method, endpoint, payload=None):
+              if method != "GET":
+                  assert (method,endpoint) in {("POST",root+"trees"),("POST",root+"commits"),("PATCH",root+"refs/heads/controller-state/"+digest)}
+                  if endpoint == root+"trees":
+                      assert set(payload) == {"tree"} and len(payload["tree"]) == 1
+                      row = payload["tree"][0]
+                      assert (row["path"],row["mode"],row["type"]) == ("state.json","100644","blob")
+                  elif endpoint == root+"commits":
+                      assert payload["parents"] == ["3d04f935c926b03a357c91dad4b34ee13642dfb3"]
+                  else:
+                      assert payload["force"] is False
+                  writes.append((method,endpoint))
+              return CLIENT.request(method,endpoint,payload)
+          with tempfile.TemporaryDirectory() as tmp:
+              path = Path(tmp)/"plan.json"
+              path.write_bytes(raw)
+              session = ControllerSession(path,digest,route_registry,api=api)
+              session._repo()
+              old = session._restore()
+              assert old == session.frame.initial()
+              intent = replace(old,phase="waiting",detail="Execution intent")
+              assert session.store.checkpoint(old,intent) is True
+              assert session._restore() == intent
+              head = ref("controller-state/"+digest)
+              assert head != "3d04f935c926b03a357c91dad4b34ee13642dfb3" and len(writes) == 3
+              assert ref("main") == "58c70e0dc6def37bf0a18d11d482e45fed268da7"
+              absent()
+              print("C5_C_INTENT_VERIFIED",json.dumps({"state_sha":head,"parent":"3d04f935c926b03a357c91dad4b34ee13642dfb3","phase":intent.phase,"detail":intent.detail,"request_absent":True,"writes":writes},sort_keys=True))
+          PY
