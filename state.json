@@ -1,1 +1,1 @@
-{"detail":"Execution intent","evidence":[],"phase":"waiting","plan_id":"ff845a2173c275c34fd2e61bce1e1a300dace2d8f47af4fac6aaac28b5faa40c","schema":1,"tasks":["c5-d-probe"]}
+{"detail":"","evidence":["{\"effect\": \"validation-only\", \"head_sha\": \"a8dad2364c8e2b33bd3e5b00693eb26d8a1a3872\", \"ingress_run_id\": 46324405973, \"request_id\": \"probe-c5-d-pr99-01\", \"worker_run_id\": 46324422282}"],"phase":"ready","plan_id":"ff845a2173c275c34fd2e61bce1e1a300dace2d8f47af4fac6aaac28b5faa40c","schema":1,"tasks":["c5-d-probe"]}
