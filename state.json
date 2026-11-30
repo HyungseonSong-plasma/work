@@ -1,1 +1,1 @@
-{"detail":"Execution intent","evidence":[],"phase":"waiting","plan_id":"8ba2506f39b900e6f46dda2d7e0bb1f9b65f21c532f05effb3e441be8b1c7ca2","schema":1,"tasks":["c6c-probe"]}
+{"detail":"","evidence":["{\"effect\": \"validation-only\", \"head_sha\": \"4a375a643e616838a7ee8365aeb26ae0dbe6cfa2\", \"ingress_run_id\": 46402624841, \"request_id\": \"probe-c6c-pr101-01\", \"worker_run_id\": 46402650567}"],"phase":"ready","plan_id":"8ba2506f39b900e6f46dda2d7e0bb1f9b65f21c532f05effb3e441be8b1c7ca2","schema":1,"tasks":["c6c-probe"]}
