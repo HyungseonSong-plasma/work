@@ -25,6 +25,12 @@ class ControllerCommand(Command):
 
     @staticmethod
     def configure(parser):
-        parser.add_argument("operation", choices=("init", "status", "step"))
+        parser.add_argument("operation", choices=("init", "status", "step", "prepare"))
         parser.add_argument("--plan", required=True, help="Trusted JSON plan file")
         parser.add_argument("--sha256", required=True, help="Reviewed plan SHA-256")
+
+
+def receive_controller():
+    from work.github.controller_receive import receive
+    from work.libs.workflow import Context
+    return receive(Context(), route_registry)

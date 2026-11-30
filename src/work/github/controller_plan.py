@@ -1,7 +1,7 @@
 # FileRank: C
 """Pinned controller plans and concrete read-only GitHub evidence adapters."""
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from hashlib import sha256
 import json
 import os
@@ -171,7 +171,8 @@ def _plan_bytes(path, expected):
 class ControllerSession:
     """Compile one trusted, digest-pinned manifest into a single-step runner."""
 
-    def __init__(self, path, expected, routes, *, api=CLIENT.request, read_log=read_job_log):
+    def __init__(self, path, expected, routes, *, api=CLIENT.request, read_log=read_job_log,
+                 expected_revision=None):
         data = json.loads(_plan_bytes(path, expected).decode("utf-8"), object_pairs_hook=_object)
         if (type(data) is not dict or set(data) != {
                 "schema", "repository", "repository_id", "default_branch", "tasks"}
@@ -183,8 +184,10 @@ class ControllerSession:
         self.default = data["default_branch"]
         self.api = api
         self.plan_id = expected
+        self.expected_revision = (validate_sha(expected_revision) if expected_revision is not None else None)
         self.store = ControllerStore(self.repository, expected, api=api)
         registry = Registry()
+        self._adapters = {}
         ids = set()
         log = lambda job: read_log(self.repository, job)
         effect = EffectVerifier(self.repository, self.repository_id, self.default, api, log)
@@ -201,6 +204,7 @@ class ControllerSession:
                                      row["name"], row["route"], identifier, request, routes,
                                      log, effect, api=api)
             registry.add(row["name"], adapter.task(), duplicate="Duplicate controller task.")
+            self._adapters[row["name"]] = adapter
         self.frame = ControllerFrame(expected, registry, self._restore_step, self.store.checkpoint)
 
     def _repo(self):
@@ -212,6 +216,8 @@ class ControllerSession:
 
     def _restore(self):
         state = self.store.restore()
+        if self.expected_revision is not None and self.store.revision != self.expected_revision:
+            raise ValueError("Controller request state revision mismatch.")
         if state.plan_id != self.plan_id or state.tasks != self.frame.tasks:
             raise ValueError("Stored plan mismatch.")
         return state
@@ -219,6 +225,8 @@ class ControllerSession:
     def _restore_step(self):
         state = self._restore()
         if not state.done and state.phase == "ready":
+            if self.expected_revision is not None:
+                raise ValueError("External step requires a persisted intent; use prepare.")
             repo = self._repo()
             # An installation/workflow token cannot satisfy owner ingress identity.
             actor = self.api("GET", "user")
@@ -227,8 +235,27 @@ class ControllerSession:
                 raise ValueError("Fresh publication requires owner user credentials.")
         return state
 
+    def _prepare(self):
+        """Persist one external publication intent, then return its exact bytes.
+
+        The external owner must recheck this state revision, base and absent
+        request ref before creating the request once. Lost output is ambiguous:
+        waiting states never issue a new publication descriptor.
+        """
+        old = self._restore()
+        if old.done or old.phase != "ready":
+            raise ValueError("External prepare requires a fresh ready task.")
+        publication = self._adapters[old.current].external_request(old)
+        intent = replace(old, phase="waiting", detail="Execution intent")
+        if self.store.checkpoint(old, intent) is not True:
+            raise ValueError("Checkpoint not confirmed.")
+        return dict(asdict(intent), done=False, current=intent.current,
+                    publication=dict(publication, state_sha=self.store.revision))
+
     def run(self, operation):
         self._repo()
+        if operation == "prepare":
+            return self._prepare()
         if operation == "init":
             state = self.frame.initial()
             self.store.initialize(state)

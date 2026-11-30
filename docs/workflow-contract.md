@@ -89,3 +89,10 @@ validation, then a dedicated actions:write job revalidates and calls the existin
 batch worker, with the existing concurrency group and retention/target checks.
 Neither the ingress run nor the current worker run may be targeted. Probe IDs
 remain non-mutating. Existing Actions dispatch and Comment Trigger remain.
+
+
+### External controller operation receipts
+
+An owner connector may create a unique `controller/run/<plan-sha256>/<nonce>` branch containing a single commit on current default HEAD that adds only regular `controller.json`. The read-only receipt triggers the trusted default-branch Controller receiver. The envelope has exactly schema (integer 1), operation (init/status/prepare/step), plan_sha256 (full lowercase SHA-256), plan_base64 (exact plan bytes encoded as base64), and expected_state_sha (null for init; exact current state revision otherwise). The receiver rejects stale base/ref, non-owner or replayed run, wrong repository or plan digest, and stale state. It executes no source from the request branch. External step cannot publish a fresh request; prepare persists intent and returns the canonical publication descriptor. The external owner must independently recheck state revision/base/absence and create the request once. Missing output/ambiguous publication requires reconciliation, not retry. Results are timestamped CONTROLLER_OPERATION_RESULT JSON records with receipt/receiver IDs, request and receiver SHA, operation, state revision and result. State/request/operation refs are append-only; no automatic cleanup or force update. Existing queue approval is still required for apply. No new PAT. Do not use this as evidence of live mutation safety until the live gates pass.
+
+The receiver additionally restricts REST writes to its own state-only tree/commit/ref checkpoint. `status` permits no writes. State revision binding prevents repeated state-changing operations under the append-only contract; duplicate read-only responses are not an exactly-once delivery guarantee. A premature `step` before publication can change waiting detail and invalidate the original descriptor; the publisher must reconcile instead of retrying blindly.

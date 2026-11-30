@@ -193,14 +193,7 @@ class ControllerPush:
             raise ValueError("Request bytes mismatch.")
         return head
 
-    def execute(self, state):
-        self._state(state)
-        if state.detail != "Execution intent":
-            raise ValueError("Not a fresh execution intent.")
-        repo = self._repo()
-        head = _missing(lambda: self._ref(self.branch))
-        if head is not None:
-            return self._check(head)
+    def _fresh_base(self, repo):
         req = self._request
         if self._ref(self.default_branch) != req.base_sha:
             raise ValueError("Request base drift.")
@@ -211,6 +204,30 @@ class ControllerPush:
         base_tree = self._commit(req.base_sha)["tree"]["sha"]
         if any(row["path"] == _PATH for row in self._tree(base_tree)):
             raise ValueError("Request path already exists on base.")
+        return base_tree
+
+    def external_request(self, state):
+        """Read-only preflight for an external owner publisher; never republish."""
+        if (type(state) is not ControllerState or state.plan_id != self.plan_id
+                or state.current != self.task_name or state.phase != "ready"):
+            raise ValueError("Expected a fresh ready controller task.")
+        repo = self._repo()
+        if _missing(lambda: self._ref(self.branch)) is not None:
+            raise ValueError("External request already exists.")
+        base_tree = self._fresh_base(repo)
+        return {"branch": self.branch, "base_sha": self._request.base_sha,
+                "base_tree_sha": base_tree, "request_json": self.raw.decode("utf-8")}
+
+    def execute(self, state):
+        self._state(state)
+        if state.detail != "Execution intent":
+            raise ValueError("Not a fresh execution intent.")
+        repo = self._repo()
+        head = _missing(lambda: self._ref(self.branch))
+        if head is not None:
+            return self._check(head)
+        req = self._request
+        base_tree = self._fresh_base(repo)
         git = self.root + "/git/"
         tree = self.api("POST", git + "trees", {"base_tree": base_tree, "tree": [
             {"path": _PATH, "mode": "100644", "type": "blob", "content": self.raw.decode("utf-8")}]})

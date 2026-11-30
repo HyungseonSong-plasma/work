@@ -603,7 +603,7 @@ class ControllerContract(TestSuite):
             from work.app.wiring import workflow_commands
             from work.app.commands import controller
             self.assertNotIn("controller", workflow_commands())
-            for operation in ("init", "status", "step"):
+            for operation in ("init", "status", "step", "prepare"):
                 for phase, expected in (("ready", 0), ("waiting", 0), ("blocked", 1)):
                     with patch.dict(os.environ, {"GITHUB_API_URL": "https://api.github.com"}), \
                             patch.object(controller, "ControllerSession") as session, patch("builtins.print"):
@@ -742,5 +742,306 @@ class ControllerContract(TestSuite):
                 self.assertEqual(read_job_log("owner/repo", 8), "job log")
             self.assertEqual(first.open.call_args.args[0].get_header("Authorization"), "Bearer fixture")
             self.assertIsNone(second.open.call_args.args[0].get_header("Authorization"))
+
+        self.run_contract(check=check)
+
+    def test_external_prepare_preflight(self):
+        def check(ctx):
+            remote, adapter, pending = push_fixture()
+            ready = replace(pending, phase="ready", detail="")
+            publication = adapter.external_request(ready)
+            self.assertEqual(publication, {"branch": adapter.branch, "base_sha": remote.base,
+                                           "base_tree_sha": "b"*40,
+                                           "request_json": adapter.raw.decode("utf-8")})
+            self.assertTrue(all(method == "GET" for method, _, _ in remote.calls))
+            self.assert_rejected(adapter.external_request, pending)
+            self.assert_rejected(adapter.external_request, replace(ready, plan_id="other"))
+            remote.base = "d"*40
+            self.assert_rejected(adapter.external_request, ready)
+            remote.base = "a"*40
+            adapter.execute(pending)
+            count = len(remote.calls)
+            self.assert_rejected(adapter.external_request, ready)
+            self.assertTrue(all(method == "GET" for method, _, _ in remote.calls[count:]))
+
+        self.run_contract(check=check)
+
+    def test_external_prepare_requires_exact_queue_approval(self):
+        def check(ctx):
+            import json
+            remote, adapter, pending = push_fixture("apply-queue-99", Mock())
+            ready = replace(pending, phase="ready", detail="")
+            remote.approval = {"id": 98}
+            self.assert_rejected(adapter.external_request, ready)
+            remote.approval = {"id": 99, "user": {"id": 7}, "author_association": "OWNER",
+                               "created_at": "same", "updated_at": "same",
+                               "issue_url": "https://api.github.com/repos/owner/repo/issues/8",
+                               "body": "/queue "+json.dumps({"execution": "pr_merge.py", "expected_head_sha": "c"*40})}
+            self.assertEqual(adapter.external_request(ready)["branch"], adapter.branch)
+            self.assertTrue(all(method == "GET" for method, _, _ in remote.calls))
+
+        self.run_contract(check=check)
+
+    def test_external_prepare_checkpoint_and_resume(self):
+        def check(ctx):
+            from hashlib import sha256
+            import json
+            from pathlib import Path
+            from tempfile import TemporaryDirectory
+            from work.github.controller_plan import ControllerSession
+            from work.libs.github import WorkflowRegistry
+            state_remote = StateRemote()
+            request_remote, adapter, _ = push_fixture()
+            routes = WorkflowRegistry()
+            routes.register(("pr_merge.py",), "single_run.yml")
+            raw = json.dumps({"schema": 1, "repository": "owner/repo", "repository_id": 42,
+                              "default_branch": "main", "tasks": [
+                                  {"name": "first", "route": "single", "request": json.loads(adapter.raw)}]}).encode()
+            digest = sha256(raw).hexdigest()
+            def api(method, endpoint, payload=None):
+                if "/controller-state/" in endpoint or (method == "POST" and endpoint.endswith(("/git/trees", "/git/commits"))):
+                    result = state_remote(method, endpoint, payload)
+                    if "ref" in result:
+                        return dict(result, ref="refs/heads/controller-state/"+digest)
+                    return result
+                if endpoint.endswith("/git/refs") and method == "POST":
+                    self.assertEqual(payload["ref"], "refs/heads/controller-state/"+digest)
+                    result = state_remote(method, endpoint, payload)
+                    return dict(result, ref=payload["ref"])
+                if "/git/" in endpoint and endpoint.rsplit("/", 1)[1] in state_remote.objects:
+                    return state_remote(method, endpoint, payload)
+                return request_remote(method, endpoint, payload)
+            with TemporaryDirectory() as folder:
+                path = Path(folder)/"plan.json"
+                path.write_bytes(raw)
+                session = ControllerSession(path, digest, routes, api=api)
+                session.run("init")
+                initial = state_remote.ref
+                self.assertEqual(session.store.revision, initial)
+                output = session.run("prepare")
+                self.assertEqual(output["phase"], "waiting")
+                self.assertEqual(output["detail"], "Execution intent")
+                self.assertEqual(output["publication"]["state_sha"], state_remote.ref)
+                self.assertNotEqual(state_remote.ref, initial)
+                self.assertEqual(output["publication"]["request_json"], json.dumps(json.loads(adapter.raw), sort_keys=True, separators=(",", ":")))
+                self.assertIsNone(request_remote.branch)
+                self.assertTrue(all(method == "GET" for method, _, _ in request_remote.calls))
+                resumed = ControllerSession(path, digest, routes, api=api)
+                self.assert_rejected(resumed.run, "prepare")
+                self.assertNotIn("publication", resumed.run("status"))
+                self.assertEqual(resumed.run("step")["phase"], "waiting")
+                self.assertIsNone(request_remote.branch)
+
+        self.run_contract(check=check)
+
+    def test_controller_envelope_binding(self):
+        def check(ctx):
+            import base64, json
+            from hashlib import sha256
+            from work.github.controller_receive import _envelope
+            plan = json.dumps({"repository":"owner/repo","repository_id":42,"default_branch":"main"}).encode()
+            digest = sha256(plan).hexdigest()
+            branch = "controller/run/"+digest+"/first"
+            row = {"schema":1,"operation":"init","plan_sha256":digest,
+                   "plan_base64":base64.b64encode(plan).decode(),"expected_state_sha":None}
+            def parse(value, ref=branch):
+                return _envelope(json.dumps(value).encode(),"owner/repo",42,"main",ref)
+            self.assertEqual(parse(row), ("init",digest,plan,None))
+            self.assertEqual(parse(dict(row,operation="prepare",expected_state_sha="a"*40)),
+                             ("prepare",digest,plan,"a"*40))
+            for bad in (dict(row,schema=True),dict(row,operation="execute"),
+                        dict(row,operation="step"),dict(row,expected_state_sha="a"*40),
+                        dict(row,plan_base64="e30="),dict(row,extra=True)):
+                self.assert_rejected(parse,bad)
+            self.assert_rejected(parse,row,"controller/run/"+digest+"/a/b")
+            self.assert_rejected(_envelope,json.dumps(row).encode(),"other/repo",42,"main",branch)
+
+        self.run_contract(check=check)
+
+    def test_external_revision_blocks_stale_and_fresh_step(self):
+        def check(ctx):
+            from hashlib import sha256
+            import json
+            from pathlib import Path
+            from tempfile import TemporaryDirectory
+            from work.github.controller_plan import ControllerSession
+            from work.libs.github import WorkflowRegistry
+            remote = StateRemote()
+            repo = {"full_name":"owner/repo","id":42,"default_branch":"main","owner":{"id":7}}
+            routes = WorkflowRegistry()
+            routes.register(("pr_merge.py",),"single_run.yml")
+            raw = json.dumps({"schema":1,"repository":"owner/repo","repository_id":42,
+                              "default_branch":"main","tasks":[{"name":"first","route":"single",
+                              "request":{"schema":1,"request_id":"probe-c6b","base_sha":"a"*40,
+                              "execution":["pr_merge.py"],"parameters":{"pr_number":8,"expected_head_sha":"c"*40}}}]}).encode()
+            digest = sha256(raw).hexdigest()
+            def api(method,endpoint,payload=None):
+                if endpoint == "repos/owner/repo":
+                    return repo
+                result = remote(method,endpoint,payload)
+                return dict(result,ref="refs/heads/controller-state/"+digest) if "ref" in result else result
+            with TemporaryDirectory() as tmp:
+                path = Path(tmp)/"plan.json"
+                path.write_bytes(raw)
+                ControllerSession(path,digest,routes,api=api).run("init")
+                head = remote.ref
+                stale = ControllerSession(path,digest,routes,api=api,expected_revision="f"*40)
+                self.assert_rejected(stale.run,"status")
+                self.assert_rejected(stale.run,"prepare")
+                self.assert_rejected(stale.run,"step")
+                exact = ControllerSession(path,digest,routes,api=api,expected_revision=head)
+                self.assertEqual(exact.run("status")["phase"],"ready")
+                self.assert_rejected(exact.run,"step")
+                self.assertEqual(remote.ref,head)
+
+        self.run_contract(check=check)
+
+    def test_controller_request_tree_is_data_only(self):
+        def check(ctx):
+            import base64
+            from work.github.controller_receive import _request_bytes
+            base, head, old_tree, new_tree, blob = ("a"*40,"b"*40,"c"*40,"d"*40,"e"*40)
+            original = {"path":"src","mode":"040000","type":"tree","sha":"f"*40}
+            entry = {"path":"controller.json","mode":"100644","type":"blob","sha":blob}
+            rows = {"commits/"+base:{"sha":base,"tree":{"sha":old_tree}},
+                    "commits/"+head:{"sha":head,"tree":{"sha":new_tree},"parents":[{"sha":base}]},
+                    "trees/"+old_tree:{"sha":old_tree,"truncated":False,"tree":[original]},
+                    "trees/"+new_tree:{"sha":new_tree,"truncated":False,"tree":[original,entry]},
+                    "blobs/"+blob:{"sha":blob,"encoding":"base64","size":2,"content":base64.b64encode(b"{}").decode()}}
+            def api(method,endpoint):
+                self.assertEqual(method,"GET")
+                return rows[endpoint.split("/git/",1)[1]]
+            self.assertEqual(_request_bytes(api,"repos/owner/repo",base,head),b"{}")
+            entry["mode"] = "120000"
+            self.assert_rejected(_request_bytes,api,"repos/owner/repo",base,head)
+            entry["mode"] = "100644"
+            rows["trees/"+new_tree]["tree"] = [dict(original,sha="0"*40),entry]
+            self.assert_rejected(_request_bytes,api,"repos/owner/repo",base,head)
+            rows["trees/"+new_tree]["tree"] = [original,entry]
+            rows["commits/"+head]["parents"] = [{"sha":"0"*40}]
+            self.assert_rejected(_request_bytes,api,"repos/owner/repo",base,head)
+
+        self.run_contract(check=check)
+
+    def test_receiver_state_write_boundary(self):
+        def check(ctx):
+            import json
+            from work.github.controller_receive import _state_api
+            api = Mock(return_value={})
+            root = "repos/owner/repo"
+            git = root+"/git/"
+            digest, revision = "a"*64, "b"*40
+            ref = "refs/heads/controller-state/"+digest
+            payload = {"tree":[{"path":"state.json","mode":"100644","type":"blob",
+                                "content":json.dumps({"plan_id":digest})}]}
+            prepare = _state_api(api,root,digest,"prepare",revision)
+            prepare("POST",git+"trees",payload)
+            prepare("POST",git+"commits",{"message":"checkpoint","tree":"c"*40,"parents":[revision]})
+            prepare("PATCH",git+ref,{"sha":"d"*40,"force":False})
+            self.assertEqual(api.call_count,3)
+            for method,endpoint,body in (
+                    ("POST",git+"refs",{"ref":"refs/heads/run/single/probe-x","sha":"d"*40}),
+                    ("PATCH",git+"refs/heads/main",{"sha":"d"*40,"force":False}),
+                    ("PATCH",git+ref,{"sha":"d"*40,"force":True}),
+                    ("POST",git+"commits",{"message":"checkpoint","tree":"c"*40,"parents":[]}),
+                    ("POST",git+"trees",{"tree":[dict(payload["tree"][0],path="request.json")]}),
+                    ("DELETE",root+"/actions/runs/12",None)):
+                self.assert_rejected(prepare,method,endpoint,body)
+            status = _state_api(api,root,digest,"status",revision)
+            self.assert_rejected(status,"POST",git+"trees",payload)
+            self.assertEqual(api.call_count,3)
+            init = _state_api(api,root,digest,"init",None)
+            init("POST",git+"refs",{"ref":ref,"sha":"d"*40})
+            self.assert_rejected(init,"PATCH",git+ref,{"sha":"d"*40,"force":False})
+            self.assertEqual(api.call_count,4)
+
+        self.run_contract(check=check)
+
+    def test_controller_receive_owner_and_state_lifecycle(self):
+        def check(ctx):
+            import base64, json
+            from hashlib import sha256
+            from types import SimpleNamespace
+            from urllib.error import HTTPError
+            from work.github.controller_receive import receive
+            from work.libs.github import WorkflowRegistry
+            root = "repos/owner/repo"
+            base, head, oldtree, newtree, blob = ("a"*40,"b"*40,"c"*40,"d"*40,"e"*40)
+            repo = {"full_name":"owner/repo","id":42,"default_branch":"main","owner":{"id":7}}
+            plan = {"schema":1,"repository":"owner/repo","repository_id":42,"default_branch":"main",
+                    "tasks":[{"name":"first","route":"single","request":{"schema":1,
+                    "request_id":"probe-receiver","base_sha":base,"execution":["pr_merge.py"],
+                    "parameters":{"pr_number":8,"expected_head_sha":"f"*40}}}]}
+            raw = json.dumps(plan).encode()
+            digest = sha256(raw).hexdigest()
+            branch = "controller/run/"+digest+"/one"
+            envelope = {"schema":1,"operation":"init","plan_sha256":digest,
+                        "plan_base64":base64.b64encode(raw).decode(),"expected_state_sha":None}
+            run = {"id":11,"workflow_id":21,"repository":repo,"head_repository":repo,
+                   "head_sha":head,"head_branch":branch,"event":"push","run_attempt":1,
+                   "path":".github/workflows/push_controller_request.yml","status":"completed",
+                   "conclusion":"success","actor":{"id":7}}
+            reports = []
+            remote = StateRemote()
+            calls = []
+            routes = WorkflowRegistry()
+            routes.register(("pr_merge.py",),"single_run.yml")
+            context = SimpleNamespace(env={"GITHUB_API_URL":"https://api.github.com","GITHUB_SHA":base},
+                                      repository="owner/repo",ref="refs/heads/main",run_id=12,
+                                      workflow_ref="owner/repo/.github/workflows/controller.yml@refs/heads/main",
+                                      require_event=Mock(),
+                                      read_event=lambda:{"repository":repo,"workflow_run":dict(run),"action":"completed"},
+                                      report=lambda msg:reports.append(json.loads(msg)))
+            def api(method,endpoint,payload=None):
+                calls.append((method,endpoint,payload))
+                path = endpoint.removeprefix(root)
+                if path == "":
+                    return repo
+                if path.startswith("/actions/workflows/push_controller_request.yml/runs?"):
+                    return {"total_count":1,"workflow_runs":[run]}
+                if path == "/actions/runs/11":
+                    return run
+                if path.startswith("/git/ref/heads/"):
+                    name = path.removeprefix("/git/ref/heads/")
+                    if name in ("main",branch):
+                        return {"ref":"refs/heads/"+name,"object":{"type":"commit","sha":base if name=="main" else head}}
+                    if name == "run/single/probe-receiver":
+                        raise HTTPError(endpoint,404,"missing",{},None)
+                if path == "/git/commits/"+base:
+                    return {"sha":base,"tree":{"sha":oldtree}}
+                if path == "/git/commits/"+head:
+                    return {"sha":head,"tree":{"sha":newtree},"parents":[{"sha":base}]}
+                if path == "/git/trees/"+oldtree:
+                    return {"sha":oldtree,"truncated":False,"tree":[]}
+                if path == "/git/trees/"+newtree:
+                    return {"sha":newtree,"truncated":False,"tree":[{"path":"controller.json","mode":"100644","type":"blob","sha":blob}]}
+                if path == "/git/blobs/"+blob:
+                    data = json.dumps(envelope).encode()
+                    return {"sha":blob,"size":len(data),"encoding":"base64","content":base64.b64encode(data).decode()}
+                result = remote(method,endpoint,payload)
+                return dict(result,ref="refs/heads/controller-state/"+digest) if "ref" in result else result
+            run["actor"] = {"id":8}
+            self.assert_rejected(receive,context,routes,api)
+            self.assertFalse(remote.calls)
+            self.assertFalse(reports)
+            run["actor"] = {"id":7}
+            self.assertEqual(receive(context,routes,api),0)
+            initial = remote.ref
+            self.assertEqual(reports[-1]["state_sha"],initial)
+            self.assertEqual(reports[-1]["receipt_run_id"],11)
+            self.assertEqual(reports[-1]["result"]["phase"],"ready")
+            envelope.update(operation="prepare",expected_state_sha=initial)
+            self.assertEqual(receive(context,routes,api),0)
+            waiting = remote.ref
+            self.assertNotEqual(waiting,initial)
+            self.assertEqual(reports[-1]["result"]["publication"]["state_sha"],waiting)
+            self.assertEqual(reports[-1]["result"]["phase"],"waiting")
+            before = len([x for x in calls if x[0]!="GET"])
+            self.assert_rejected(receive,context,routes,api)
+            envelope.update(operation="status",expected_state_sha=waiting)
+            self.assertEqual(receive(context,routes,api),0)
+            self.assertEqual(reports[-1]["state_sha"],waiting)
+            self.assertEqual(len([x for x in calls if x[0]!="GET"]),before)
+            self.assertEqual(before,6)
 
         self.run_contract(check=check)
