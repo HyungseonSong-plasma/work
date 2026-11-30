@@ -1,0 +1,1 @@
+{"base_sha":"41fc5c2048e0891efa36e77d69a791036c03ad21","execution":["pr_merge.py","branch_delete.py"],"parameters":{"expected_head_sha":"5ec80e6e18db232a97cbcaf7d261b9a686ad29a4","pr_number":103},"request_id":"apply-queue-7276100545","schema":1}
