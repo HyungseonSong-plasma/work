@@ -171,7 +171,8 @@ def _plan_bytes(path, expected):
 class ControllerSession:
     """Compile one trusted, digest-pinned manifest into a single-step runner."""
 
-    def __init__(self, path, expected, routes, *, api=CLIENT.request, read_log=read_job_log):
+    def __init__(self, path, expected, routes, *, api=CLIENT.request, read_log=read_job_log,
+                 expected_revision=None):
         data = json.loads(_plan_bytes(path, expected).decode("utf-8"), object_pairs_hook=_object)
         if (type(data) is not dict or set(data) != {
                 "schema", "repository", "repository_id", "default_branch", "tasks"}
@@ -183,6 +184,7 @@ class ControllerSession:
         self.default = data["default_branch"]
         self.api = api
         self.plan_id = expected
+        self.expected_revision = (validate_sha(expected_revision) if expected_revision is not None else None)
         self.store = ControllerStore(self.repository, expected, api=api)
         registry = Registry()
         self._adapters = {}
@@ -214,6 +216,8 @@ class ControllerSession:
 
     def _restore(self):
         state = self.store.restore()
+        if self.expected_revision is not None and self.store.revision != self.expected_revision:
+            raise ValueError("Controller request state revision mismatch.")
         if state.plan_id != self.plan_id or state.tasks != self.frame.tasks:
             raise ValueError("Stored plan mismatch.")
         return state
@@ -221,6 +225,8 @@ class ControllerSession:
     def _restore_step(self):
         state = self._restore()
         if not state.done and state.phase == "ready":
+            if self.expected_revision is not None:
+                raise ValueError("External step requires a persisted intent; use prepare.")
             repo = self._repo()
             # An installation/workflow token cannot satisfy owner ingress identity.
             actor = self.api("GET", "user")

@@ -1,0 +1,20 @@
+# FileRank: C
+name: Push controller request
+
+on:
+  push:
+    branches:
+      - 'controller/run/**'
+    paths:
+      - controller.json
+
+permissions:
+  contents: read
+
+jobs:
+  receipt:
+    if: ${{ github.event.repository.owner.id == github.actor_id && github.run_attempt == '1' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - run: echo "Controller operation received; validation occurs on the default branch."

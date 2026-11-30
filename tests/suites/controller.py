@@ -833,3 +833,92 @@ class ControllerContract(TestSuite):
                 self.assertIsNone(request_remote.branch)
 
         self.run_contract(check=check)
+
+    def test_controller_envelope_binding(self):
+        def check(ctx):
+            import base64, json
+            from hashlib import sha256
+            from work.github.controller_receive import _envelope
+            plan = json.dumps({"repository":"owner/repo","repository_id":42,"default_branch":"main"}).encode()
+            digest = sha256(plan).hexdigest()
+            branch = "controller/run/"+digest+"/first"
+            row = {"schema":1,"operation":"init","plan_sha256":digest,
+                   "plan_base64":base64.b64encode(plan).decode(),"expected_state_sha":None}
+            def parse(value, ref=branch):
+                return _envelope(json.dumps(value).encode(),"owner/repo",42,"main",ref)
+            self.assertEqual(parse(row), ("init",digest,plan,None))
+            self.assertEqual(parse(dict(row,operation="prepare",expected_state_sha="a"*40)),
+                             ("prepare",digest,plan,"a"*40))
+            for bad in (dict(row,schema=True),dict(row,operation="execute"),
+                        dict(row,operation="step"),dict(row,expected_state_sha="a"*40),
+                        dict(row,plan_base64="e30="),dict(row,extra=True)):
+                self.assert_rejected(parse,bad)
+            self.assert_rejected(parse,row,"controller/run/"+digest+"/a/b")
+            self.assert_rejected(_envelope,json.dumps(row).encode(),"other/repo",42,"main",branch)
+
+        self.run_contract(check=check)
+
+    def test_external_revision_blocks_stale_and_fresh_step(self):
+        def check(ctx):
+            from hashlib import sha256
+            import json
+            from pathlib import Path
+            from tempfile import TemporaryDirectory
+            from work.github.controller_plan import ControllerSession
+            from work.libs.github import WorkflowRegistry
+            remote = StateRemote()
+            repo = {"full_name":"owner/repo","id":42,"default_branch":"main","owner":{"id":7}}
+            routes = WorkflowRegistry()
+            routes.register(("pr_merge.py",),"single_run.yml")
+            raw = json.dumps({"schema":1,"repository":"owner/repo","repository_id":42,
+                              "default_branch":"main","tasks":[{"name":"first","route":"single",
+                              "request":{"schema":1,"request_id":"probe-c6b","base_sha":"a"*40,
+                              "execution":["pr_merge.py"],"parameters":{"pr_number":8,"expected_head_sha":"c"*40}}}]}).encode()
+            digest = sha256(raw).hexdigest()
+            def api(method,endpoint,payload=None):
+                if endpoint == "repos/owner/repo":
+                    return repo
+                result = remote(method,endpoint,payload)
+                return dict(result,ref="refs/heads/controller-state/"+digest) if "ref" in result else result
+            with TemporaryDirectory() as tmp:
+                path = Path(tmp)/"plan.json"
+                path.write_bytes(raw)
+                ControllerSession(path,digest,routes,api=api).run("init")
+                head = remote.ref
+                stale = ControllerSession(path,digest,routes,api=api,expected_revision="f"*40)
+                self.assert_rejected(stale.run,"status")
+                self.assert_rejected(stale.run,"prepare")
+                self.assert_rejected(stale.run,"step")
+                exact = ControllerSession(path,digest,routes,api=api,expected_revision=head)
+                self.assertEqual(exact.run("status")["phase"],"ready")
+                self.assert_rejected(exact.run,"step")
+                self.assertEqual(remote.ref,head)
+
+        self.run_contract(check=check)
+
+    def test_controller_request_tree_is_data_only(self):
+        def check(ctx):
+            import base64
+            from work.github.controller_receive import _request_bytes
+            base, head, old_tree, new_tree, blob = ("a"*40,"b"*40,"c"*40,"d"*40,"e"*40)
+            original = {"path":"src","mode":"040000","type":"tree","sha":"f"*40}
+            entry = {"path":"controller.json","mode":"100644","type":"blob","sha":blob}
+            rows = {"commits/"+base:{"sha":base,"tree":{"sha":old_tree}},
+                    "commits/"+head:{"sha":head,"tree":{"sha":new_tree},"parents":[{"sha":base}]},
+                    "trees/"+old_tree:{"sha":old_tree,"truncated":False,"tree":[original]},
+                    "trees/"+new_tree:{"sha":new_tree,"truncated":False,"tree":[original,entry]},
+                    "blobs/"+blob:{"sha":blob,"encoding":"base64","size":2,"content":base64.b64encode(b"{}").decode()}}
+            def api(method,endpoint):
+                self.assertEqual(method,"GET")
+                return rows[endpoint.split("/git/",1)[1]]
+            self.assertEqual(_request_bytes(api,"repos/owner/repo",base,head),b"{}")
+            entry["mode"] = "120000"
+            self.assert_rejected(_request_bytes,api,"repos/owner/repo",base,head)
+            entry["mode"] = "100644"
+            rows["trees/"+new_tree]["tree"] = [dict(original,sha="0"*40),entry]
+            self.assert_rejected(_request_bytes,api,"repos/owner/repo",base,head)
+            rows["trees/"+new_tree]["tree"] = [original,entry]
+            rows["commits/"+head]["parents"] = [{"sha":"0"*40}]
+            self.assert_rejected(_request_bytes,api,"repos/owner/repo",base,head)
+
+        self.run_contract(check=check)
