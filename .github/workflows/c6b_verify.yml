@@ -1,0 +1,44 @@
+# FileRank: C
+name: C6-B offline differential verification
+on:
+  push:
+    branches: ['test/controller-c6-review']
+    paths: ['.github/workflows/c6b_verify.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: ${{ github.repository_id == '1473784826' && github.actor_id == '189476866' && github.run_attempt == '1' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 58c70e0dc6def37bf0a18d11d482e45fed268da7
+          path: baseline
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: c3b9b97dec5bd6483471a14f0591b295d5771911
+          path: candidate
+          persist-credentials: false
+      - name: Exact offline comparison
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B - "$GITHUB_WORKSPACE" <<'PY'
+          import sys, tempfile
+          from pathlib import Path
+          root = Path(sys.argv[1])
+          sys.path.insert(0, str(root/"baseline/tests/verification"))
+          import compare
+          with tempfile.TemporaryDirectory() as tmp:
+              old = compare.observe("baseline", root/"baseline", "58c70e0dc6def37bf0a18d11d482e45fed268da7", Path(tmp))
+              new = compare.observe("candidate", root/"candidate", "c3b9b97dec5bd6483471a14f0591b295d5771911", Path(tmp))
+          compare.compare_ids(old[0],new[0])
+          assert len(old[0]) == 193 and len(new[0]) == 201
+          assert {x.rsplit(".",1)[-1] for x in set(new[0])-set(old[0])} == {"test_external_prepare_preflight","test_external_prepare_requires_exact_queue_approval","test_external_prepare_checkpoint_and_resume","test_controller_envelope_binding","test_external_revision_blocks_stale_and_fresh_step","test_controller_request_tree_is_data_only","test_receiver_state_write_boundary","test_controller_receive_owner_and_state_lifecycle"}
+          compare.compare_records(old[1],new[1])
+          compare.compare_semantic(old[2],new[2])
+          print("CONTROLLER_C6_REVIEW_VERIFIED candidate=c3b9b97dec5bd6483471a14f0591b295d5771911")
+          PY
