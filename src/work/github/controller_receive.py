@@ -84,6 +84,36 @@ def _request_bytes(api, root, base, head):
     return raw
 
 
+def _state_api(api, root, digest, operation, revision):
+    """Limit receiver writes to the selected state checkpoint, not worker refs."""
+    git = root + "/git/"
+    ref = "refs/heads/controller-state/" + digest
+    def request(method, endpoint, payload=None):
+        if method == "GET":
+            return api(method, endpoint, payload)
+        allowed = False
+        if operation != "status" and type(payload) is dict:
+            if method == "POST" and endpoint == git + "trees":
+                rows = payload.get("tree")
+                if set(payload) == {"tree"} and type(rows) is list and len(rows) == 1:
+                    row = rows[0]
+                    allowed = (type(row) is dict and set(row) == {"path", "mode", "type", "content"}
+                               and (row["path"], row["mode"], row["type"]) == ("state.json", "100644", "blob")
+                               and type(row["content"]) is str
+                               and json.loads(row["content"], object_pairs_hook=_object).get("plan_id") == digest)
+            elif method == "POST" and endpoint == git + "commits":
+                allowed = (set(payload) == {"message", "tree", "parents"}
+                           and payload["parents"] == ([] if operation == "init" else [revision]))
+            elif operation == "init" and method == "POST" and endpoint == git + "refs":
+                allowed = set(payload) == {"ref", "sha"} and payload["ref"] == ref
+            elif operation != "init" and method == "PATCH" and endpoint == git + ref:
+                allowed = set(payload) == {"sha", "force"} and payload["force"] is False
+        if not allowed:
+            raise ValueError("Controller receiver permits only its own state checkpoint.")
+        return api(method, endpoint, payload)
+    return request
+
+
 def receive(ctx, routes, api=CLIENT.request):
     """Accept only a successful owner receipt from the exact default-branch base."""
     ctx.require_event("workflow_run", fresh=True)
@@ -119,7 +149,9 @@ def receive(ctx, routes, api=CLIENT.request):
     with TemporaryDirectory() as tmp:
         path = Path(tmp) / "plan.json"
         path.write_bytes(plan)
-        session = ControllerSession(path, digest, routes, api=api, expected_revision=revision)
+        session = ControllerSession(path, digest, routes,
+                                    api=_state_api(api, root, digest, operation, revision),
+                                    expected_revision=revision)
         result = session.run(operation)
         ctx.report(json.dumps({"probe": "CONTROLLER_OPERATION_RESULT", "receipt_run_id": run["id"],
                                "request_sha": head, "receiver_run_id": ctx.run_id,

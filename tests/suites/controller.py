@@ -922,3 +922,126 @@ class ControllerContract(TestSuite):
             self.assert_rejected(_request_bytes,api,"repos/owner/repo",base,head)
 
         self.run_contract(check=check)
+
+    def test_receiver_state_write_boundary(self):
+        def check(ctx):
+            import json
+            from work.github.controller_receive import _state_api
+            api = Mock(return_value={})
+            root = "repos/owner/repo"
+            git = root+"/git/"
+            digest, revision = "a"*64, "b"*40
+            ref = "refs/heads/controller-state/"+digest
+            payload = {"tree":[{"path":"state.json","mode":"100644","type":"blob",
+                                "content":json.dumps({"plan_id":digest})}]}
+            prepare = _state_api(api,root,digest,"prepare",revision)
+            prepare("POST",git+"trees",payload)
+            prepare("POST",git+"commits",{"message":"checkpoint","tree":"c"*40,"parents":[revision]})
+            prepare("PATCH",git+ref,{"sha":"d"*40,"force":False})
+            self.assertEqual(api.call_count,3)
+            for method,endpoint,body in (
+                    ("POST",git+"refs",{"ref":"refs/heads/run/single/probe-x","sha":"d"*40}),
+                    ("PATCH",git+"refs/heads/main",{"sha":"d"*40,"force":False}),
+                    ("PATCH",git+ref,{"sha":"d"*40,"force":True}),
+                    ("POST",git+"commits",{"message":"checkpoint","tree":"c"*40,"parents":[]}),
+                    ("POST",git+"trees",{"tree":[dict(payload["tree"][0],path="request.json")]}),
+                    ("DELETE",root+"/actions/runs/12",None)):
+                self.assert_rejected(prepare,method,endpoint,body)
+            status = _state_api(api,root,digest,"status",revision)
+            self.assert_rejected(status,"POST",git+"trees",payload)
+            self.assertEqual(api.call_count,3)
+            init = _state_api(api,root,digest,"init",None)
+            init("POST",git+"refs",{"ref":ref,"sha":"d"*40})
+            self.assert_rejected(init,"PATCH",git+ref,{"sha":"d"*40,"force":False})
+            self.assertEqual(api.call_count,4)
+
+        self.run_contract(check=check)
+
+    def test_controller_receive_owner_and_state_lifecycle(self):
+        def check(ctx):
+            import base64, json
+            from hashlib import sha256
+            from types import SimpleNamespace
+            from urllib.error import HTTPError
+            from work.github.controller_receive import receive
+            from work.libs.github import WorkflowRegistry
+            root = "repos/owner/repo"
+            base, head, oldtree, newtree, blob = ("a"*40,"b"*40,"c"*40,"d"*40,"e"*40)
+            repo = {"full_name":"owner/repo","id":42,"default_branch":"main","owner":{"id":7}}
+            plan = {"schema":1,"repository":"owner/repo","repository_id":42,"default_branch":"main",
+                    "tasks":[{"name":"first","route":"single","request":{"schema":1,
+                    "request_id":"probe-receiver","base_sha":base,"execution":["pr_merge.py"],
+                    "parameters":{"pr_number":8,"expected_head_sha":"f"*40}}}]}
+            raw = json.dumps(plan).encode()
+            digest = sha256(raw).hexdigest()
+            branch = "controller/run/"+digest+"/one"
+            envelope = {"schema":1,"operation":"init","plan_sha256":digest,
+                        "plan_base64":base64.b64encode(raw).decode(),"expected_state_sha":None}
+            run = {"id":11,"workflow_id":21,"repository":repo,"head_repository":repo,
+                   "head_sha":head,"head_branch":branch,"event":"push","run_attempt":1,
+                   "path":".github/workflows/push_controller_request.yml","status":"completed",
+                   "conclusion":"success","actor":{"id":7}}
+            reports = []
+            remote = StateRemote()
+            calls = []
+            routes = WorkflowRegistry()
+            routes.register(("pr_merge.py",),"single_run.yml")
+            context = SimpleNamespace(env={"GITHUB_API_URL":"https://api.github.com","GITHUB_SHA":base},
+                                      repository="owner/repo",ref="refs/heads/main",run_id=12,
+                                      workflow_ref="owner/repo/.github/workflows/controller.yml@refs/heads/main",
+                                      require_event=Mock(),
+                                      read_event=lambda:{"repository":repo,"workflow_run":dict(run),"action":"completed"},
+                                      report=lambda msg:reports.append(json.loads(msg)))
+            def api(method,endpoint,payload=None):
+                calls.append((method,endpoint,payload))
+                path = endpoint.removeprefix(root)
+                if path == "":
+                    return repo
+                if path.startswith("/actions/workflows/push_controller_request.yml/runs?"):
+                    return {"total_count":1,"workflow_runs":[run]}
+                if path == "/actions/runs/11":
+                    return run
+                if path.startswith("/git/ref/heads/"):
+                    name = path.removeprefix("/git/ref/heads/")
+                    if name in ("main",branch):
+                        return {"ref":"refs/heads/"+name,"object":{"type":"commit","sha":base if name=="main" else head}}
+                    if name == "run/single/probe-receiver":
+                        raise HTTPError(endpoint,404,"missing",{},None)
+                if path == "/git/commits/"+base:
+                    return {"sha":base,"tree":{"sha":oldtree}}
+                if path == "/git/commits/"+head:
+                    return {"sha":head,"tree":{"sha":newtree},"parents":[{"sha":base}]}
+                if path == "/git/trees/"+oldtree:
+                    return {"sha":oldtree,"truncated":False,"tree":[]}
+                if path == "/git/trees/"+newtree:
+                    return {"sha":newtree,"truncated":False,"tree":[{"path":"controller.json","mode":"100644","type":"blob","sha":blob}]}
+                if path == "/git/blobs/"+blob:
+                    data = json.dumps(envelope).encode()
+                    return {"sha":blob,"size":len(data),"encoding":"base64","content":base64.b64encode(data).decode()}
+                result = remote(method,endpoint,payload)
+                return dict(result,ref="refs/heads/controller-state/"+digest) if "ref" in result else result
+            run["actor"] = {"id":8}
+            self.assert_rejected(receive,context,routes,api)
+            self.assertFalse(remote.calls)
+            self.assertFalse(reports)
+            run["actor"] = {"id":7}
+            self.assertEqual(receive(context,routes,api),0)
+            initial = remote.ref
+            self.assertEqual(reports[-1]["state_sha"],initial)
+            self.assertEqual(reports[-1]["receipt_run_id"],11)
+            self.assertEqual(reports[-1]["result"]["phase"],"ready")
+            envelope.update(operation="prepare",expected_state_sha=initial)
+            self.assertEqual(receive(context,routes,api),0)
+            waiting = remote.ref
+            self.assertNotEqual(waiting,initial)
+            self.assertEqual(reports[-1]["result"]["publication"]["state_sha"],waiting)
+            self.assertEqual(reports[-1]["result"]["phase"],"waiting")
+            before = len([x for x in calls if x[0]!="GET"])
+            self.assert_rejected(receive,context,routes,api)
+            envelope.update(operation="status",expected_state_sha=waiting)
+            self.assertEqual(receive(context,routes,api),0)
+            self.assertEqual(reports[-1]["state_sha"],waiting)
+            self.assertEqual(len([x for x in calls if x[0]!="GET"]),before)
+            self.assertEqual(before,6)
+
+        self.run_contract(check=check)
