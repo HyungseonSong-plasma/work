@@ -1,0 +1,2 @@
+C7 disposable Controller effect verification marker.
+No executable content. Retain until reviewed C9 cleanup.
