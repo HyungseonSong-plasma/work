@@ -112,6 +112,13 @@ class ControllerStore:
             raise ValueError("Controller plan mismatch.")
         return state
 
+    @property
+    def revision(self):
+        """Return the revision of the last confirmed restore or checkpoint."""
+        if self._snapshot is None:
+            raise ValueError("No confirmed controller revision.")
+        return self._snapshot[0]
+
     def restore(self):
         self._snapshot = None
         head = self._head()

@@ -603,7 +603,7 @@ class ControllerContract(TestSuite):
             from work.app.wiring import workflow_commands
             from work.app.commands import controller
             self.assertNotIn("controller", workflow_commands())
-            for operation in ("init", "status", "step"):
+            for operation in ("init", "status", "step", "prepare"):
                 for phase, expected in (("ready", 0), ("waiting", 0), ("blocked", 1)):
                     with patch.dict(os.environ, {"GITHUB_API_URL": "https://api.github.com"}), \
                             patch.object(controller, "ControllerSession") as session, patch("builtins.print"):
@@ -742,5 +742,94 @@ class ControllerContract(TestSuite):
                 self.assertEqual(read_job_log("owner/repo", 8), "job log")
             self.assertEqual(first.open.call_args.args[0].get_header("Authorization"), "Bearer fixture")
             self.assertIsNone(second.open.call_args.args[0].get_header("Authorization"))
+
+        self.run_contract(check=check)
+
+    def test_external_prepare_preflight(self):
+        def check(ctx):
+            remote, adapter, pending = push_fixture()
+            ready = replace(pending, phase="ready", detail="")
+            publication = adapter.external_request(ready)
+            self.assertEqual(publication, {"branch": adapter.branch, "base_sha": remote.base,
+                                           "base_tree_sha": "b"*40,
+                                           "request_json": adapter.raw.decode("utf-8")})
+            self.assertTrue(all(method == "GET" for method, _, _ in remote.calls))
+            self.assert_rejected(adapter.external_request, pending)
+            self.assert_rejected(adapter.external_request, replace(ready, plan_id="other"))
+            remote.base = "d"*40
+            self.assert_rejected(adapter.external_request, ready)
+            remote.base = "a"*40
+            adapter.execute(pending)
+            count = len(remote.calls)
+            self.assert_rejected(adapter.external_request, ready)
+            self.assertTrue(all(method == "GET" for method, _, _ in remote.calls[count:]))
+
+        self.run_contract(check=check)
+
+    def test_external_prepare_requires_exact_queue_approval(self):
+        def check(ctx):
+            import json
+            remote, adapter, pending = push_fixture("apply-queue-99", Mock())
+            ready = replace(pending, phase="ready", detail="")
+            remote.approval = {"id": 98}
+            self.assert_rejected(adapter.external_request, ready)
+            remote.approval = {"id": 99, "user": {"id": 7}, "author_association": "OWNER",
+                               "created_at": "same", "updated_at": "same",
+                               "issue_url": "https://api.github.com/repos/owner/repo/issues/8",
+                               "body": "/queue "+json.dumps({"execution": "pr_merge.py", "expected_head_sha": "c"*40})}
+            self.assertEqual(adapter.external_request(ready)["branch"], adapter.branch)
+            self.assertTrue(all(method == "GET" for method, _, _ in remote.calls))
+
+        self.run_contract(check=check)
+
+    def test_external_prepare_checkpoint_and_resume(self):
+        def check(ctx):
+            from hashlib import sha256
+            import json
+            from pathlib import Path
+            from tempfile import TemporaryDirectory
+            from work.github.controller_plan import ControllerSession
+            from work.libs.github import WorkflowRegistry
+            state_remote = StateRemote()
+            request_remote, adapter, _ = push_fixture()
+            routes = WorkflowRegistry()
+            routes.register(("pr_merge.py",), "single_run.yml")
+            raw = json.dumps({"schema": 1, "repository": "owner/repo", "repository_id": 42,
+                              "default_branch": "main", "tasks": [
+                                  {"name": "first", "route": "single", "request": json.loads(adapter.raw)}]}).encode()
+            digest = sha256(raw).hexdigest()
+            def api(method, endpoint, payload=None):
+                if "/controller-state/" in endpoint or (method == "POST" and endpoint.endswith(("/git/trees", "/git/commits"))):
+                    result = state_remote(method, endpoint, payload)
+                    if "ref" in result:
+                        return dict(result, ref="refs/heads/controller-state/"+digest)
+                    return result
+                if endpoint.endswith("/git/refs") and method == "POST":
+                    self.assertEqual(payload["ref"], "refs/heads/controller-state/"+digest)
+                    result = state_remote(method, endpoint, payload)
+                    return dict(result, ref=payload["ref"])
+                if "/git/" in endpoint and endpoint.rsplit("/", 1)[1] in state_remote.objects:
+                    return state_remote(method, endpoint, payload)
+                return request_remote(method, endpoint, payload)
+            with TemporaryDirectory() as folder:
+                path = Path(folder)/"plan.json"
+                path.write_bytes(raw)
+                session = ControllerSession(path, digest, routes, api=api)
+                session.run("init")
+                initial = state_remote.ref
+                self.assertEqual(session.store.revision, initial)
+                output = session.run("prepare")
+                self.assertEqual(output["phase"], "waiting")
+                self.assertEqual(output["detail"], "Execution intent")
+                self.assertEqual(output["publication"]["state_sha"], state_remote.ref)
+                self.assertNotEqual(state_remote.ref, initial)
+                self.assertEqual(output["publication"]["request_json"], json.dumps(json.loads(adapter.raw), sort_keys=True, separators=(",", ":")))
+                self.assertIsNone(request_remote.branch)
+                self.assertTrue(all(method == "GET" for method, _, _ in request_remote.calls))
+                resumed = ControllerSession(path, digest, routes, api=api)
+                self.assert_rejected(resumed.run, "prepare")
+                self.assertNotIn("publication", resumed.run("status"))
+                self.assertEqual(resumed.run("step")["phase"], "waiting")
+                self.assertIsNone(request_remote.branch)
 
         self.run_contract(check=check)

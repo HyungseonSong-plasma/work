@@ -1,7 +1,7 @@
 # FileRank: C
 """Pinned controller plans and concrete read-only GitHub evidence adapters."""
 
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from hashlib import sha256
 import json
 import os
@@ -185,6 +185,7 @@ class ControllerSession:
         self.plan_id = expected
         self.store = ControllerStore(self.repository, expected, api=api)
         registry = Registry()
+        self._adapters = {}
         ids = set()
         log = lambda job: read_log(self.repository, job)
         effect = EffectVerifier(self.repository, self.repository_id, self.default, api, log)
@@ -201,6 +202,7 @@ class ControllerSession:
                                      row["name"], row["route"], identifier, request, routes,
                                      log, effect, api=api)
             registry.add(row["name"], adapter.task(), duplicate="Duplicate controller task.")
+            self._adapters[row["name"]] = adapter
         self.frame = ControllerFrame(expected, registry, self._restore_step, self.store.checkpoint)
 
     def _repo(self):
@@ -227,8 +229,27 @@ class ControllerSession:
                 raise ValueError("Fresh publication requires owner user credentials.")
         return state
 
+    def _prepare(self):
+        """Persist one external publication intent, then return its exact bytes.
+
+        The external owner must recheck this state revision, base and absent
+        request ref before creating the request once. Lost output is ambiguous:
+        waiting states never issue a new publication descriptor.
+        """
+        old = self._restore()
+        if old.done or old.phase != "ready":
+            raise ValueError("External prepare requires a fresh ready task.")
+        publication = self._adapters[old.current].external_request(old)
+        intent = replace(old, phase="waiting", detail="Execution intent")
+        if self.store.checkpoint(old, intent) is not True:
+            raise ValueError("Checkpoint not confirmed.")
+        return dict(asdict(intent), done=False, current=intent.current,
+                    publication=dict(publication, state_sha=self.store.revision))
+
     def run(self, operation):
         self._repo()
+        if operation == "prepare":
+            return self._prepare()
         if operation == "init":
             state = self.frame.initial()
             self.store.initialize(state)
