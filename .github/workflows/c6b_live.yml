@@ -1,5 +1,5 @@
 # FileRank: C
-name: C6-B scoped live prepare verification
+name: C6-B scoped live verification
 on:
   push:
     branches: ['test/controller-c6b-live']
@@ -7,7 +7,7 @@ on:
 permissions: {}
 jobs:
   prepare:
-    if: ${{ github.repository_id == '1473784826' && github.actor_id == '189476866' && github.run_attempt == '1' }}
+    if: ${{ github.repository_id == '1473784826' && github.actor_id == '189476866' && github.run_attempt == '1' && github.event.head_commit.message == 'Verify C6-B live prepare on isolated probe' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -80,4 +80,60 @@ jobs:
               assert duplicate.stderr.strip() == "controller: operation not confirmed: External prepare requires a fresh ready task."
               assert ref(state) == current and ref(request) is None and ref("main") == "58c70e0dc6def37bf0a18d11d482e45fed268da7"
               print("C6B_LIVE_PREPARE_VERIFIED",json.dumps({"initial_sha":initial,"publication":pub,"duplicate_exit":duplicate.returncode,"stale_rejected":True},sort_keys=True))
+          PY
+
+  reconcile:
+    if: ${{ github.repository_id == '1473784826' && github.actor_id == '189476866' && github.run_attempt == '1' && github.event.head_commit.message == 'C6-B live reconcile exact revision' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 233c59e5e5c7b03c8865f5c6d757096c4b882db0
+          persist-credentials: false
+      - name: Verify revision-bound step with live evidence
+        env:
+          PYTHONPATH: ${{ github.workspace }}/src
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "233c59e5e5c7b03c8865f5c6d757096c4b882db0"
+          python3 -B -P - <<'PY'
+          import hashlib, json, tempfile
+          from pathlib import Path
+          from work.libs.github import CLIENT
+          from work.github.controller_plan import ControllerSession
+          from work.app.wiring import route_registry
+          root = "repos/HyungseonSong-plasma/work/git/"
+          digest = "ab77bef4320cacbd372bb944a0fb426ec5d8dacfa2ec0cfded90c61b633884ae"
+          raw = "{\"schema\":1,\"repository\":\"HyungseonSong-plasma/work\",\"repository_id\":1473784826,\"default_branch\":\"main\",\"tasks\":[{\"name\":\"c6b-live-probe\",\"route\":\"single\",\"request\":{\"schema\":1,\"request_id\":\"probe-c6b-pr101-01\",\"base_sha\":\"58c70e0dc6def37bf0a18d11d482e45fed268da7\",\"execution\":[\"pr_merge.py\"],\"parameters\":{\"pr_number\":99,\"expected_head_sha\":\"a236d077f4c622a01cb77ff062d1a3a8a4d8adf6\"}}}]}\n".encode()
+          assert hashlib.sha256(raw).hexdigest() == digest
+          state = "controller-state/"+digest
+          request = "run/single/probe-c6b-pr101-01"
+          def ref(branch):
+              return CLIENT.request("GET", root+"ref/heads/"+branch)["object"]["sha"]
+          assert ref("main") == "58c70e0dc6def37bf0a18d11d482e45fed268da7" and ref(state) == "4cde73ac3aeec4bf2f59697bdfedacc1f4236fa8" and ref(request) == "6b272b66d8fe20685e6e39f0106c69b33f43ef07"
+          with tempfile.TemporaryDirectory() as tmp:
+              path = Path(tmp)/"plan.json"
+              path.write_bytes(raw)
+              session = ControllerSession(path,digest,route_registry,expected_revision="4cde73ac3aeec4bf2f59697bdfedacc1f4236fa8")
+              result = session.run("step")
+              expected = {"request_id":"probe-c6b-pr101-01","head_sha":"6b272b66d8fe20685e6e39f0106c69b33f43ef07","ingress_run_id":46399167513,"worker_run_id":46399198156,"effect":"validation-only"}
+              assert result["done"] is True and result["phase"] == "ready" and len(result["evidence"]) == 1
+              assert json.loads(result["evidence"][0]) == expected
+              final = ref(state)
+              assert [p["sha"] for p in CLIENT.request("GET",root+"commits/"+final)["parents"]] == ["4cde73ac3aeec4bf2f59697bdfedacc1f4236fa8"]
+              try:
+                  session.run("step")
+              except ValueError as e:
+                  assert str(e) == "Controller request state revision mismatch."
+              else:
+                  raise AssertionError("stale revision accepted")
+              resumed = ControllerSession(path,digest,route_registry,expected_revision=final)
+              assert resumed.run("step") == result and resumed.run("status") == result
+              assert ref(state) == final and ref(request) == "6b272b66d8fe20685e6e39f0106c69b33f43ef07" and ref("main") == "58c70e0dc6def37bf0a18d11d482e45fed268da7"
+              print("C6B_LIVE_RECONCILE_VERIFIED",json.dumps({"state_sha":final,"evidence":expected,"done":True,"repeat_step_no_change":True,"stale_rejected":True},sort_keys=True))
           PY
